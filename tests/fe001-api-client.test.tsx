@@ -48,6 +48,35 @@ describe("api client", () => {
     expect(JSON.parse(init.body as string)).toEqual({ email: "a@b.co", password: "pw" });
   });
 
+  it("FE-001: a file upload is sent as raw bytes (never JSON) and a file download comes back as a Blob, both with the token", async () => {
+    setToken("jwt-abc");
+    const spy = stubFetch((url) =>
+      url.includes("/file") ? new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "image/png" } }) : json(200, { id: "s1" }),
+    );
+    const file = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], "my doc.pdf", { type: "application/pdf" });
+    await api.rag.uploadClaimDocument("s1", "photo-id", file);
+    const [url, init] = spy.mock.calls[0] as [string, RequestInit];
+    const headers = init.headers as Record<string, string>;
+    expect(init.method).toBe("PUT");
+    expect(url).toBe("http://localhost:8000/api/v1/rag/claim-submissions/s1/documents/photo-id?filename=my+doc.pdf");
+    expect(headers["Content-Type"]).toBe("application/pdf"); // the file's type, not application/json
+    expect(headers.Authorization).toBe("Bearer jwt-abc");
+    expect(Array.from(new Uint8Array(init.body as ArrayBuffer))).toEqual([0x25, 0x50, 0x44, 0x46, 0x2d]); // the bytes, not JSON
+
+    const blob = await api.rag.claimDocumentBlob("s1", "photo-id");
+    expect(blob.type).toBe("image/png");
+    expect(blob.size).toBe(3);
+    const [, download] = spy.mock.calls[1] as [string, RequestInit];
+    expect((download.headers as Record<string, string>).Authorization).toBe("Bearer jwt-abc");
+  });
+
+  it("FE-001: a 404 on the assessment means 'none yet', anything else is an error", async () => {
+    stubFetch(() => json(404, { error: { code: "NOT_FOUND", message: "Assessment not found." } }));
+    expect(await api.rag.claimAssessment("c1")).toBeNull();
+    stubFetch(() => json(403, { error: { code: "FORBIDDEN", message: "No." } }));
+    await expect(api.rag.claimAssessment("c1")).rejects.toMatchObject({ status: 403 });
+  });
+
   it("FE-001: parses the uniform error body into an ApiClientError with code, message and details", async () => {
     stubFetch(() =>
       json(422, { error: { code: "VALIDATION_ERROR", message: "Request validation failed.", details: [{ field: "bmi", issue: "too high" }] } }),

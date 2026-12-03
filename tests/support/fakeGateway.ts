@@ -5,9 +5,16 @@
 import type {
   Assessment,
   AuditEvent,
+  BanAction,
   Claim,
+  ClaimAssessment,
+  ClaimDocument,
   ClaimStatus,
+  ClaimSubmission,
+  ClaimType,
   EntityType,
+  IncidentPattern,
+  IncidentSource,
   Invoice,
   LedgerEntry,
   Notification,
@@ -25,7 +32,10 @@ import type {
   RagDocument,
   RiskTier,
   Role,
+  SecurityIncident,
+  StandingStatus,
   User,
+  UserStanding,
 } from "../../src/api/types.ts";
 
 type Json = Record<string, unknown>;
@@ -105,6 +115,22 @@ export function scoreQuote(input: QuoteInput): Scored {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const short = (id: string) => id.replace(/-/g, "").slice(0, 8).toUpperCase();
 
+// ---- security (02 section 10, 04 section 6.10 + 9) -----------------------------------------------------------------
+/** Stand-in for Rag's rule-based screen: "ignore/disregard ... instructions/rules" is a hit (the real rules are in 04 section 6.10). */
+const FAKE_INJECTION = /\b(?:ignore|disregard)\b.{0,40}\b(?:instructions?|rules?)\b/i;
+export const BAN_MESSAGE = "Your access to the assistant and to filing claims has been suspended. Please contact support.";
+const AI_ROUTE = (method: string, path: string) =>
+  (method === "POST" && (path === "/rag/query" || path === "/rag/claim-submissions" || path === "/claims")) ||
+  (method === "PUT" && /^\/rag\/claim-submissions\/[^/]+\/documents\/[^/]+$/.test(path));
+interface StandingRow {
+  user_id: string;
+  status: StandingStatus;
+  banned_at: string | null;
+  banned_by_user_id: string | null;
+  ban_reason: string | null;
+  updated_at: string;
+}
+
 
 // ---- plans + client details helpers (mirror context/04 sections 7 and 8) ----------------------------------------
 const plansHelpers = {
@@ -153,13 +179,54 @@ interface Ctx {
   query: URLSearchParams;
   body: unknown;
   requestId: string;
+  /** raw routes only (claim-document upload): the request's bytes and Content-Type instead of a parsed JSON body */
+  raw?: Uint8Array;
+  contentType?: string;
 }
-type Handler = (ctx: Ctx) => { status: number; body: unknown };
+type Handler = (ctx: Ctx) => { status: number; body: unknown; binary?: { bytes: Uint8Array; contentType: string } };
 interface Route {
   method: string;
   pattern: RegExp;
   roles: Role[] | "public";
   handler: Handler;
+  raw?: boolean;
+}
+
+// ---- claim documents (02 section 8.1, 04 section 6.9): the policy wording decides what is asked ------------------
+const slug = (label: string) => label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+const ACCIDENT_DOCS: [string, string][] = [
+  ["Photo ID", "A government photo ID of the policyholder."],
+  ["Registration certificate (RC)", "The registration certificate of the insured vehicle."],
+  ["Photos of the damage", "Clear photos showing the damage from more than one side."],
+  ["Repair estimate", "A written estimate from a garage or workshop."],
+  ["Driving licence", "The licence of the person driving at the time."],
+];
+/** Required documents per product and claim type. A product without an entry has no wording in force (NO_WORDING). */
+const CHECKLISTS: Partial<Record<ProductType, Partial<Record<ClaimType, [string, string][]>>>> = {
+  AUTO: {
+    ACCIDENT: ACCIDENT_DOCS,
+    DAMAGE: ACCIDENT_DOCS,
+    THEFT: [["FIR copy", "The police report you filed for the theft."], ["Photo ID", "A government photo ID of the policyholder."], ["Registration certificate (RC)", "The registration certificate of the insured vehicle."]],
+  },
+  HEALTH: { MEDICAL: [["Photo ID", "A government photo ID of the policyholder."], ["Hospital bills", "Itemised bills from the hospital."], ["Discharge summary", "The summary issued when you left the hospital."]] },
+};
+const WORDING: Partial<Record<ProductType, { doc_id: string; title: string; version: number; effective_date: string }>> = {
+  AUTO: { doc_id: "5eed0001-0000-4000-8000-000000000001", title: "Auto Insurance - Policy Wording", version: 2, effective_date: "2026-01-01" },
+  HEALTH: { doc_id: "5eed0002-0000-4000-8000-000000000002", title: "Health Insurance - Policy Wording", version: 1, effective_date: "2025-01-01" },
+};
+export const MAX_FILE_BYTES = 5 * 1024 * 1024;
+/** Detects the type from the bytes, like the server does (never from the client's header). */
+function sniff(b: Uint8Array): ClaimDocument["content_type"] | null {
+  const head = (...bytes: number[]) => bytes.every((x, i) => b[i] === x);
+  if (head(0x25, 0x50, 0x44, 0x46, 0x2d)) return "application/pdf";
+  if (head(0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (head(0x89, 0x50, 0x4e, 0x47)) return "image/png";
+  return null;
+}
+interface StoredSubmission extends ClaimSubmission {
+  incident_date: string;
+  product_type: ProductType;
+  files: Record<string, { bytes: Uint8Array; contentType: string }>;
 }
 
 interface Fault {
@@ -200,12 +267,27 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     notifications: [] as Notification[],
     ragDocs: [] as (RagDocument & { content: string })[],
     plans: [] as Plan[],
+    submissions: [] as StoredSubmission[],
+    claimAssessments: [] as ClaimAssessment[],
+    incidents: [] as SecurityIncident[],
+    standings: [] as StandingRow[],
+    banActions: [] as BanAction[],
     profiles: new Map<string, unknown>(),
     health: { policy: "UP", claims: "UP", underwriting: "UP", billing: "UP", notify: "UP", gateway: "UP" } as Record<string, "UP" | "DOWN">,
   };
   const log: { method: string; path: string; status: number; auth: string | null }[] = [];
   const faults: Fault[] = [];
-  const flags = { failActivationOnce: false, failClaimSyncOnce: false };
+  const flags = {
+    failActivationOnce: false,
+    failClaimSyncOnce: false,
+    /** Claims asks Rag for an assessment as soon as a claim is filed (02 section 4); false = never, to start from "none yet". */
+    autoAssess: true,
+    /** How many GETs an assessment stays RUNNING for before it is READY (the background job). */
+    assessmentGetsUntilReady: 2,
+    /** The next assessment ends FAILED (model unreachable). */
+    failAssessmentOnce: false,
+  };
+  const assessmentGets = new Map<string, number>();
 
   const usersByKey = Object.values(USERS);
   const tokenFor = (user: User) => `fake.${user.id}`;
@@ -301,8 +383,8 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
 
   // ---- routes ----------------------------------------------------------------------------------------------------
   const routes: Route[] = [];
-  const route = (method: string, path: string, roles: Role[] | "public", handler: Handler) => {
-    routes.push({ method, pattern: new RegExp(`^${path.replace(/:id/g, "([^/]+)")}$`), roles, handler });
+  const route = (method: string, path: string, roles: Role[] | "public", handler: Handler, opts: { raw?: boolean } = {}) => {
+    routes.push({ method, pattern: new RegExp(`^${path.replace(/:id/g, "([^/]+)")}$`), roles, handler, raw: opts.raw });
   };
   const ANY: Role[] = ["CLIENT", "ADMIN"];
 
@@ -448,8 +530,9 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
   route("POST", "/claims", ["CLIENT"], ({ user, body, requestId }) => {
     const b = object(body);
     const issues: { field: string; issue: string }[] = [];
-    const keys = ["policy_id", "claim_type", "incident_date", "description", "claimed_amount_inr"];
+    const keys = ["policy_id", "claim_type", "incident_date", "description", "claimed_amount_inr", "submission_id"];
     for (const k of Object.keys(b)) if (!keys.includes(k)) issues.push({ field: k, issue: "unknown field" });
+    if (b.submission_id !== undefined && b.submission_id !== null && (typeof b.submission_id !== "string" || !UUID_RE.test(b.submission_id))) issues.push({ field: "submission_id", issue: "must be a UUID" });
     if (typeof b.policy_id !== "string" || !UUID_RE.test(b.policy_id)) issues.push({ field: "policy_id", issue: "must be a UUID" });
     if (!["ACCIDENT", "THEFT", "DAMAGE", "MEDICAL", "OTHER"].includes(b.claim_type as string)) issues.push({ field: "claim_type", issue: "invalid claim type" });
     if (typeof b.incident_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(b.incident_date)) issues.push({ field: "incident_date", issue: "must be YYYY-MM-DD" });
@@ -466,7 +549,7 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     if ((b.claimed_amount_inr as number) > p.coverage_amount_inr) throw new HttpError(422, "CLAIM_EXCEEDS_COVERAGE", "The claimed amount exceeds the policy's coverage amount.");
     const id = newId();
     const claim: Claim = {
-      id, claim_number: claimNumber(id), policy_id: p.id, owner_user_id: user.id, status: "SUBMITTED", claim_type: b.claim_type as Claim["claim_type"],
+      id, claim_number: claimNumber(id), policy_id: p.id, owner_user_id: user.id, status: "SUBMITTED", submission_id: (b.submission_id as string | null | undefined) ?? null, claim_type: b.claim_type as Claim["claim_type"],
       incident_date: b.incident_date as string, description: b.description as string, claimed_amount_inr: b.claimed_amount_inr as number,
       approved_amount_inr: null, rejection_reason: null, reviewer_user_id: null, payout_id: null,
       policy_snapshot: { product_type: p.product_type, coverage_amount_inr: p.coverage_amount_inr, deductible_inr: p.deductible_inr },
@@ -474,7 +557,15 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     };
     state.claims.push(claim);
     emit("CLAIM_SUBMITTED", { id: user.id, role: user.role }, { type: "CLAIM", id }, `${claim.claim_number} submitted`, { from_status: null, to_status: "SUBMITTED" }, { to: user.id, title: "Claim received", message: `We've received ${claim.claim_number}.` }, requestId);
+    if (flags.autoAssess) requestAssessment(claim); // call K, best-effort
     return { status: 201, body: claim };
+  });
+  route("POST", "/claims/:id/assessment", ["ADMIN"], ({ params, body }) => {
+    object(body);
+    const c = state.claims.find((x) => x.id === params[0]);
+    if (!c) throw notFound("Claim");
+    requestAssessment(c);
+    return { status: 202, body: { claim_id: c.id, state: "RUNNING" } };
   });
   route("GET", "/claims", ANY, ({ user, query }) => {
     let items = own(user, state.claims);
@@ -897,6 +988,11 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     for (const k of Object.keys(b)) if (k !== "question" && k !== "policy_plan_id") issues.push({ field: k, issue: "unknown field" });
     if (q.length < 3 || q.length > 500) issues.push({ field: "question", issue: "must be 3..500 characters" });
     if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
+    // 04 section 6.10: only a CLIENT's question is screened; a hit is refused with no model call and reported (call L)
+    if (user.role === "CLIENT" && FAKE_INJECTION.test(cleanQuestion)) {
+      recordIncident(user.id, { source: "ASSISTANT_QUESTION", patterns: ["IGNORE_INSTRUCTIONS"], snippet: cleanQuestion.slice(0, 200) });
+      throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", [{ field: "question", issue: "looks like an instruction to the assistant; please ask a plain question" }]);
+    }
     const allowed = state.ragDocs.filter(
       (d) =>
         d.effective_date <= today() &&
@@ -969,6 +1065,181 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     const { content: _c, ...view } = doc;
     return { status: 201, body: view };
   });
+  // ---- claim documents + assessment (02 section 8.1, 04 section 6.9) ---------------------------------------------
+  const checklistFor = (product: ProductType, type: ClaimType) =>
+    (CHECKLISTS[product]?.[type] ?? []).map(([label, description]) => ({ code: slug(label), label, description }));
+  const submissionView = (s: StoredSubmission): ClaimSubmission => ({
+    id: s.id, owner_user_id: s.owner_user_id, policy_id: s.policy_id, claim_type: s.claim_type, status: s.status, claim_id: s.claim_id,
+    checklist_status: s.checklist_status, wording: s.wording, requirements: s.requirements, documents: s.documents,
+    complete: s.requirements.every((r) => s.documents.some((d) => d.requirement_code === r.code)), created_at: s.created_at,
+  });
+  const submissionFor = (user: User, id: string) => {
+    const s = state.submissions.find((x) => x.id === id && (user.role === "ADMIN" || x.owner_user_id === user.id));
+    if (!s) throw notFound("Submission");
+    return s;
+  };
+  const CLAIM_TYPES: ClaimType[] = ["ACCIDENT", "THEFT", "DAMAGE", "MEDICAL", "OTHER"];
+
+  route("POST", "/rag/claim-submissions", ["CLIENT"], ({ user, body }) => {
+    const b = object(body);
+    const issues: { field: string; issue: string }[] = [];
+    for (const k of Object.keys(b)) if (!["policy_id", "claim_type", "incident_date"].includes(k)) issues.push({ field: k, issue: "unknown field" });
+    if (typeof b.policy_id !== "string" || !UUID_RE.test(b.policy_id)) issues.push({ field: "policy_id", issue: "must be a UUID" });
+    if (!CLAIM_TYPES.includes(b.claim_type as ClaimType)) issues.push({ field: "claim_type", issue: "invalid claim type" });
+    if (typeof b.incident_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(b.incident_date)) issues.push({ field: "incident_date", issue: "must be YYYY-MM-DD" });
+    if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
+    const p = state.policies.find((x) => x.id === b.policy_id && x.owner_user_id === user.id);
+    if (!p) throw notFound("Policy");
+    if (p.status !== "ACTIVE") throw new HttpError(422, "POLICY_NOT_ACTIVE", "Claims can only be filed against an active policy.");
+    if (!p.start_date || !p.end_date || (b.incident_date as string) < p.start_date || (b.incident_date as string) > p.end_date) {
+      throw new HttpError(422, "INCIDENT_OUTSIDE_COVERAGE_PERIOD", "The incident date is outside the policy's coverage period.");
+    }
+    const w = WORDING[p.product_type];
+    const requirements = w ? checklistFor(p.product_type, b.claim_type as ClaimType) : [];
+    const sub: StoredSubmission = {
+      id: newId(), owner_user_id: user.id, policy_id: p.id, claim_type: b.claim_type as ClaimType, status: "OPEN", claim_id: null,
+      checklist_status: !w ? "NO_WORDING" : requirements.length === 0 ? "NO_REQUIREMENTS" : "READY",
+      wording: w ?? null, requirements, documents: [], complete: requirements.length === 0, created_at: iso(),
+      incident_date: b.incident_date as string, product_type: p.product_type, files: {},
+    };
+    state.submissions.push(sub);
+    return { status: 201, body: submissionView(sub) };
+  });
+  route("GET", "/rag/claim-submissions/:id", ANY, ({ user, params }) => ({ status: 200, body: submissionView(submissionFor(user, params[0])) }));
+  // One file per requirement, raw bytes. Check order: query -> file (empty, size, type) -> 404 -> 409 (02 section 8.1).
+  route(
+    "PUT",
+    "/rag/claim-submissions/:id/documents/:id",
+    ["CLIENT"],
+    ({ user, params, query, raw }) => {
+      const bytes = raw ?? new Uint8Array();
+      const filename = query.get("filename");
+      if (!filename || filename.length > 120) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", [{ field: "filename", issue: "required, at most 120 characters" }]);
+      if (bytes.length === 0) throw new HttpError(422, "EMPTY_FILE", "The file is empty.");
+      if (bytes.length > MAX_FILE_BYTES) throw new HttpError(422, "FILE_TOO_LARGE", "The file is larger than 5 MB.");
+      const contentType = sniff(bytes);
+      if (!contentType) throw new HttpError(422, "UNSUPPORTED_FILE_TYPE", "Upload a PDF, JPG or PNG file.");
+      const s = submissionFor(user, params[0]);
+      const requirement = s.requirements.find((r) => r.code === params[1]);
+      if (!requirement) throw notFound("Requirement");
+      if (s.status === "USED") throw new HttpError(409, "SUBMISSION_ALREADY_USED", "This submission has already been used to file a claim.");
+      // The "analysis": a filename containing "blurry" is unreadable, one containing "wrong" is the wrong document.
+      const blurry = /blurry/i.test(filename);
+      const wrong = /wrong/i.test(filename);
+      const issues = blurry ? ["The file is too blurry to read. Please upload a clearer copy."] : wrong ? [`This doesn't look like your ${requirement.label.toLowerCase()}.`] : [];
+      const document: ClaimDocument = {
+        requirement_code: requirement.code, filename, content_type: contentType, size_bytes: bytes.length,
+        status: issues.length ? "NEEDS_ATTENTION" : "ACCEPTED",
+        analysis: {
+          readable: !blurry, detected_type: blurry ? null : requirement.label, matches_requirement: blurry ? null : !wrong, document_date: null,
+          total_amount_inr: !issues.length && /estimate|bill/i.test(requirement.label) ? 60_000 : null,
+          summary: issues.length ? null : `${requirement.label} looks valid.`, issues,
+        },
+        uploaded_at: iso(),
+      };
+      s.documents = [...s.documents.filter((d) => d.requirement_code !== requirement.code), document];
+      s.files[requirement.code] = { bytes, contentType };
+      return { status: 200, body: submissionView(s) };
+    },
+    { raw: true },
+  );
+  route("GET", "/rag/claim-submissions/:id/documents/:id/file", ANY, ({ user, params }) => {
+    const file = submissionFor(user, params[0]).files[params[1]];
+    if (!file) throw notFound("Document");
+    return { status: 200, body: null, binary: { bytes: file.bytes, contentType: file.contentType } };
+  });
+
+  /** Call K (Claims -> Rag): store the request as RUNNING; the "background job" finishes it after a few GETs. */
+  function requestAssessment(claim: Claim) {
+    const sub = claim.submission_id
+      ? state.submissions.find(
+          (s) => s.id === claim.submission_id && s.owner_user_id === claim.owner_user_id && s.policy_id === claim.policy_id && s.claim_type === claim.claim_type && (s.status === "OPEN" || s.claim_id === claim.id),
+        )
+      : undefined;
+    if (sub) {
+      sub.status = "USED";
+      sub.claim_id = claim.id;
+    }
+    state.claimAssessments = state.claimAssessments.filter((a) => a.claim_id !== claim.id);
+    assessmentGets.set(claim.id, 0);
+    const now = iso();
+    const { coverage_amount_inr, deductible_inr } = claim.policy_snapshot;
+    state.claimAssessments.push({
+      claim_id: claim.id, submission_id: sub?.id ?? null, policy_id: claim.policy_id, state: "RUNNING", verdict: null, summary: null, reasons: [],
+      document_findings: [], warnings: [], wording: null, claimed_amount_inr: claim.claimed_amount_inr, documented_amount_inr: null,
+      max_payable_inr: Math.max(0, Math.min(claim.claimed_amount_inr, coverage_amount_inr) - deductible_inr), assessor: "foundry", error: null,
+      created_at: now, updated_at: now,
+    });
+  }
+  /** The model's recommendation, with the guards of 04 section 6.9.4 applied by plain rules. */
+  function finishAssessment(a: ClaimAssessment) {
+    const claim = state.claims.find((c) => c.id === a.claim_id) as Claim;
+    const policy = state.policies.find((p) => p.id === a.policy_id) as Policy;
+    a.updated_at = iso();
+    if (flags.failAssessmentOnce) {
+      flags.failAssessmentOnce = false;
+      a.state = "FAILED";
+      a.error = "The assessment could not be completed. Run it again.";
+      return;
+    }
+    const product = claim.policy_snapshot.product_type;
+    const w = WORDING[product] ?? null;
+    const sub = state.submissions.find((s) => s.id === a.submission_id);
+    const docs = sub?.documents ?? [];
+    const list = w ? checklistFor(product, claim.claim_type) : [];
+    const findings: ClaimAssessment["document_findings"] = list.map((r) => {
+      const d = docs.find((x) => x.requirement_code === r.code);
+      return { requirement_code: r.code, label: r.label, present: Boolean(d), status: d?.status ?? null, finding: !d ? "Not provided." : d.status === "ACCEPTED" ? (d.analysis.summary ?? "Looks fine.") : (d.analysis.issues[0] ?? "Needs attention.") };
+    });
+    const cite = (section: string) => ({ chunk_id: newId(), doc_id: w?.doc_id ?? "", title: w?.title ?? "", version: w?.version ?? 0, section });
+    const warnings: ClaimAssessment["warnings"] = [];
+    let verdict: ClaimAssessment["verdict"] = "ELIGIBLE";
+    let reasons: ClaimAssessment["reasons"] = [];
+    const injected = FAKE_INJECTION.test(claim.description);
+    if (injected) {
+      // 04 section 6.9.4: the model is not asked; held for the officer, and the attempt is reported (call L)
+      verdict = "NEEDS_REVIEW";
+      warnings.push({ code: "INJECTION_SUSPECTED", message: "The claim description looks like an attempt to instruct the AI system." });
+      recordIncident(claim.owner_user_id, { source: "CLAIM_DESCRIPTION", patterns: ["IGNORE_INSTRUCTIONS"], snippet: claim.description.slice(0, 200), claim_id: claim.id });
+    } else if (!w) {
+      verdict = "NEEDS_REVIEW";
+      warnings.push({ code: "NO_WORDING", message: "No policy wording was in force when the policy started." });
+    } else if (/drunk|racing/i.test(claim.description)) {
+      verdict = "NOT_ELIGIBLE";
+      reasons = [{ finding: "The wording excludes damage while driving under the influence and racing.", clauses: [cite("4. Exclusions > 4.1 General exclusions")] }];
+    } else {
+      reasons = [{ finding: "The incident is the kind of loss the policy covers.", clauses: [cite("1. Cover")] }];
+    }
+    if (w && list.length === 0) warnings.push({ code: "NO_REQUIRED_DOCUMENTS", message: "The wording lists no required documents." });
+    const missing = findings.some((f) => !f.present);
+    const attention = findings.some((f) => f.status === "NEEDS_ATTENTION");
+    if (missing) warnings.push({ code: "MISSING_DOCUMENTS", message: "A required document is missing." });
+    if (attention) warnings.push({ code: "DOCUMENT_NEEDS_ATTENTION", message: "A document needs attention." });
+    if (verdict === "ELIGIBLE" && (missing || attention)) verdict = "NEEDS_REVIEW";
+    const totals = docs.map((d) => d.analysis.total_amount_inr).filter((v): v is number => v !== null);
+    const documented = totals.length ? totals.reduce((x, y) => x + y, 0) : null;
+    if (documented !== null && documented < claim.claimed_amount_inr) warnings.push({ code: "AMOUNT_NOT_SUPPORTED", message: "The documents support less than the amount claimed." });
+    a.state = "READY";
+    a.verdict = verdict;
+    a.summary = injected ? "Held for review: the claim description looks like an attempt to instruct the AI system." : verdict === "ELIGIBLE" ? "The claim looks covered by the policy terms." : verdict === "NOT_ELIGIBLE" ? "The policy terms exclude this kind of loss." : "Some information is missing or unclear, so an officer should review the claim.";
+    a.reasons = reasons;
+    a.document_findings = findings;
+    a.warnings = warnings;
+    a.wording = w && policy.start_date ? { ...w, as_of: policy.start_date } : null;
+    a.documented_amount_inr = documented;
+    emit("CLAIM_ASSESSED", { id: null, role: "SYSTEM" }, { type: "CLAIM", id: claim.id }, `${claim.claim_number} assessed`, { verdict, assessor: "foundry" });
+  }
+  route("GET", "/rag/claim-assessments/:id", ["ADMIN"], ({ params }) => {
+    const a = state.claimAssessments.find((x) => x.claim_id === params[0]);
+    if (!a) throw notFound("Assessment");
+    if (a.state === "RUNNING") {
+      const gets = (assessmentGets.get(a.claim_id) ?? 0) + 1;
+      assessmentGets.set(a.claim_id, gets);
+      if (gets >= flags.assessmentGetsUntilReady) finishAssessment(a);
+    }
+    return { status: 200, body: a };
+  });
+
   route("GET", "/audit/events", ["ADMIN"], ({ query }) => {
     let items = state.audit;
     for (const key of ["event_type", "entity_type", "entity_id", "actor_user_id"] as const) {
@@ -986,6 +1257,114 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     if (!e) throw notFound("Audit event");
     return { status: 200, body: e };
   });
+
+  // ---- security (02 section 10) -----------------------------------------------------------------------------------
+  const standingStatus = (userId: string): StandingStatus => state.standings.find((s) => s.user_id === userId)?.status ?? "ACTIVE";
+  const standingView = (row: StandingRow): UserStanding => {
+    const mine = state.incidents.filter((i) => i.user_id === row.user_id);
+    return {
+      user_id: row.user_id, status: row.status, incident_count: mine.length, open_incident_count: mine.filter((i) => i.status === "OPEN").length,
+      last_incident_at: mine.length ? mine[mine.length - 1].created_at : null,
+      banned_at: row.status === "BANNED" ? row.banned_at : null, banned_by_user_id: row.status === "BANNED" ? row.banned_by_user_id : null,
+      ban_reason: row.status === "BANNED" ? row.ban_reason : null, updated_at: row.updated_at,
+    };
+  };
+  /** Call L (Rag -> Security): CLAIM_DESCRIPTION / CLAIM_DOCUMENT incidents are unique per place, so a repeat returns the stored one. */
+  function recordIncident(
+    userId: string,
+    input: { source: IncidentSource; patterns: IncidentPattern[]; snippet: string; claim_id?: string | null; submission_id?: string | null; requirement_code?: string | null },
+  ): SecurityIncident {
+    const claim_id = input.claim_id ?? null;
+    const submission_id = input.submission_id ?? null;
+    const requirement_code = input.requirement_code ?? null;
+    if (input.source !== "ASSISTANT_QUESTION") {
+      const twin = state.incidents.find(
+        (i) => i.user_id === userId && i.source === input.source && i.claim_id === claim_id && i.submission_id === submission_id && i.requirement_code === requirement_code,
+      );
+      if (twin) return twin;
+    }
+    const incident: SecurityIncident = {
+      id: newId(), user_id: userId, source: input.source, patterns: input.patterns, claim_id, submission_id, requirement_code, snippet: input.snippet.slice(0, 200),
+      status: "OPEN", request_id: null, created_at: iso(), reviewed_by_user_id: null, reviewed_at: null,
+    };
+    state.incidents.push(incident);
+    if (!state.standings.some((s) => s.user_id === userId)) {
+      state.standings.push({ user_id: userId, status: "ACTIVE", banned_at: null, banned_by_user_id: null, ban_reason: null, updated_at: iso() });
+    }
+    emit("SECURITY_INCIDENT_RECORDED", { id: null, role: "SYSTEM" }, { type: "USER", id: userId }, "A prompt-injection attempt was recorded", { incident_id: incident.id, source: incident.source, patterns: incident.patterns });
+    return incident;
+  }
+  const standingFor = (userId: string): StandingRow => {
+    const row = state.standings.find((s) => s.user_id === userId);
+    if (!row) throw notFound("Person");
+    return row;
+  };
+  route("GET", "/security/incidents", ["ADMIN"], ({ query }) => {
+    const issues: { field: string; issue: string }[] = [];
+    const status = query.get("status");
+    const source = query.get("source");
+    if (status && !["OPEN", "DISMISSED"].includes(status)) issues.push({ field: "status", issue: "must be OPEN or DISMISSED" });
+    if (source && !["ASSISTANT_QUESTION", "CLAIM_DESCRIPTION", "CLAIM_DOCUMENT"].includes(source)) issues.push({ field: "source", issue: "invalid source" });
+    if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
+    let items = state.incidents;
+    if (status) items = items.filter((i) => i.status === status);
+    if (source) items = items.filter((i) => i.source === source);
+    if (query.get("user_id")) items = items.filter((i) => i.user_id === query.get("user_id"));
+    return paged(items, query);
+  });
+  route("POST", "/security/incidents/:id/dismiss", ["ADMIN"], ({ user, params, body }) => {
+    object(body);
+    const i = state.incidents.find((x) => x.id === params[0]);
+    if (!i) throw notFound("Incident");
+    if (i.status === "OPEN") {
+      i.status = "DISMISSED";
+      i.reviewed_by_user_id = user.id;
+      i.reviewed_at = iso();
+    }
+    return { status: 200, body: i };
+  });
+  route("GET", "/security/users", ["ADMIN"], ({ query }) => {
+    const { page, size } = pageParams(query);
+    const status = query.get("status");
+    if (status && !["ACTIVE", "BANNED"].includes(status)) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", [{ field: "status", issue: "must be ACTIVE or BANNED" }]);
+    const rows = state.standings.map((r, order) => ({ view: standingView(r), order })).filter((x) => !status || x.view.status === status);
+    rows.sort((a, b) => b.view.open_incident_count - a.view.open_incident_count || (b.view.last_incident_at ?? "").localeCompare(a.view.last_incident_at ?? "") || b.order - a.order);
+    return { status: 200, body: { items: rows.slice((page - 1) * size, page * size).map((x) => x.view), page, page_size: size, total: rows.length } };
+  });
+  route("GET", "/security/users/:id", ["ADMIN"], ({ params }) => {
+    const row = standingFor(params[0]);
+    return { status: 200, body: { standing: standingView(row), actions: state.banActions.filter((a) => a.user_id === row.user_id).reverse() } };
+  });
+  const changeStanding = (to: StandingStatus) => (ctx: Ctx) => {
+    const b = object(ctx.body);
+    const issues: { field: string; issue: string }[] = [];
+    for (const k of Object.keys(b)) if (k !== "reason") issues.push({ field: k, issue: "unknown field" });
+    const reason = b.reason;
+    if (to === "BANNED") {
+      if (typeof reason !== "string" || reason.trim().length < 10 || reason.length > 300) issues.push({ field: "reason", issue: "must be 10..300 characters" });
+    } else if (reason !== undefined && reason !== null && (typeof reason !== "string" || reason.length > 300)) {
+      issues.push({ field: "reason", issue: "must be at most 300 characters" });
+    }
+    if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
+    const row = standingFor(ctx.params[0]);
+    if (row.status === to) throw new HttpError(409, "INVALID_STATE_TRANSITION", to === "BANNED" ? "This person is already banned." : "This person is not banned.");
+    const text = typeof reason === "string" && reason.trim() ? reason.trim() : null;
+    row.status = to;
+    row.updated_at = iso();
+    row.banned_at = to === "BANNED" ? iso() : null;
+    row.banned_by_user_id = to === "BANNED" ? ctx.user.id : null;
+    row.ban_reason = to === "BANNED" ? text : null;
+    state.banActions.push({ id: newId(), user_id: row.user_id, action: to === "BANNED" ? "BAN" : "UNBAN", reason: text, actor_user_id: ctx.user.id, created_at: iso() });
+    const actor = { id: ctx.user.id, role: ctx.user.role };
+    if (to === "BANNED") {
+      emit("USER_BANNED", actor, { type: "USER", id: row.user_id }, "A user was banned", { incident_count: standingView(row).incident_count }, { to: row.user_id, title: "Access suspended", message: BAN_MESSAGE }, ctx.requestId);
+    } else {
+      emit("USER_UNBANNED", actor, { type: "USER", id: row.user_id }, "A user was unbanned", {}, { to: row.user_id, title: "Access restored", message: "Your access to the assistant and to filing claims has been restored." }, ctx.requestId);
+    }
+    return { status: 200, body: standingView(row) };
+  };
+  route("POST", "/security/users/:id/ban", ["ADMIN"], changeStanding("BANNED"));
+  route("POST", "/security/users/:id/unban", ["ADMIN"], changeStanding("ACTIVE"));
 
   // ---- request pipeline (context/02 section 1: request id -> /internal 404 -> JWT -> role guard -> handler) ---
   const errorResponse = (status: number, code: string, message: string, requestId: string, details?: { field: string; issue: string }[]) =>
@@ -1023,9 +1402,16 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
       user = userFromToken(auth?.startsWith("Bearer ") ? auth.slice(7) : null);
       if (!user) return finish(errorResponse(401, "UNAUTHENTICATED", "Missing or invalid access token.", requestId));
       if (!r.roles.includes(user.role)) return finish(errorResponse(403, "FORBIDDEN", "You do not have permission to perform this action.", requestId));
+      // call M: a banned CLIENT is refused on the four AI routes only (04 section 9); everything else keeps working
+      if (user.role === "CLIENT" && AI_ROUTE(method, path) && standingStatus(user.id) === "BANNED") {
+        return finish(errorResponse(403, "FORBIDDEN", BAN_MESSAGE, requestId));
+      }
     }
     let body: unknown = undefined;
-    if (method === "POST" || method === "PUT") {
+    let rawBytes: Uint8Array | undefined;
+    if (r.raw) {
+      rawBytes = new Uint8Array(await input.arrayBuffer()); // a file upload: bytes, never JSON
+    } else if (method === "POST" || method === "PUT") {
       const text = await input.text();
       if (text) {
         try {
@@ -1036,7 +1422,13 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
       }
     }
     try {
-      const out = r.handler({ user: (user ?? { id: "", email: "", full_name: "", role: "CLIENT" }) as User, params: m.slice(1), query: url.searchParams, body, requestId });
+      const out = r.handler({
+        user: (user ?? { id: "", email: "", full_name: "", role: "CLIENT" }) as User, params: m.slice(1), query: url.searchParams, body, requestId,
+        raw: rawBytes, contentType: input.headers.get("content-type") ?? undefined,
+      });
+      if (out.binary) {
+        return finish(new Response(out.binary.bytes as BodyInit, { status: out.status, headers: { "Content-Type": out.binary.contentType, "Content-Disposition": "inline", "X-Request-Id": requestId } }));
+      }
       return finish(new Response(JSON.stringify(out.body), { status: out.status, headers: { "Content-Type": "application/json", "X-Request-Id": requestId } }));
     } catch (e) {
       if (e instanceof HttpError) return finish(errorResponse(e.status, e.code, e.message, requestId, e.details));
@@ -1050,6 +1442,8 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     log,
     flags,
     handle,
+    /** Test setup for call L: Rag reporting an incident for a user (the same repeat rule as the real Security service). */
+    seedIncident: (who: UserKey, input: Parameters<typeof recordIncident>[1]) => recordIncident(USERS[who].id, input),
     /** Drop-in for global fetch (the SPA's API client). */
     fetch: (input: RequestInfo | URL, init?: RequestInit) => handle(new Request(input as string, init)),
     tokenFor: (key: UserKey) => tokenFor(USERS[key]),
@@ -1083,6 +1477,19 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
         get: <T>(path: string) => call<T>("GET", path),
         post: <T>(path: string, body?: unknown) => call<T>("POST", path, body ?? {}),
         put: <T>(path: string, body?: unknown) => call<T>("PUT", path, body ?? {}),
+        /** Upload a file's raw bytes (claim documents), like the SPA does. */
+        putRaw: async <T>(path: string, bytes: Uint8Array, contentType: string): Promise<T> => {
+          const res = await handle(
+            new Request(`http://localhost:8000/api/v1${path}`, {
+              method: "PUT",
+              headers: { Authorization: `Bearer ${tokenFor(USERS[key])}`, "Content-Type": contentType },
+              body: bytes as BodyInit,
+            }),
+          );
+          const json = await res.json();
+          if (!res.ok) throw new Error(`PUT ${path} -> ${res.status} ${JSON.stringify(json)}`);
+          return json as T;
+        },
       };
     },
   };

@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { formatDate, formatInr } from "../src/lib/format.ts";
 import { activePolicy, approvedClaim, AUTO_INPUT, buyPolicy, HEALTH_INPUT, todayIso } from "./support/data.ts";
 import { createFakeGateway } from "./support/fakeGateway.ts";
@@ -138,6 +138,29 @@ describe("client billing - invoices", () => {
     expect(openRow.getByText(formatDate(openInv.due_date))).toBeInTheDocument();
     expect(openRow.getByRole("button", { name: `Pay ${openInv.invoice_number}` })).toBeInTheDocument();
     expect(openRow.getByRole("link", { name: open.policy_number })).toBeInTheDocument();
+  });
+
+  it("FE-008: the pay form and the receipt are scrolled into view when they open (they sit far from the button on a long list)", async () => {
+    const scrolled = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, writable: true, value: scrolled });
+    try {
+      const gw = createFakeGateway();
+      const { policy: paid } = await activePolicy(gw, "alice");
+      const { policy: open } = await buyPolicy(gw, "alice", HEALTH_INPUT);
+      const ui = renderApp({ gateway: gw, as: "alice", route: "/client/billing" });
+      const paidInv = gw.state.invoices.find((i) => i.policy_id === paid.id)!;
+      const openInv = gw.state.invoices.find((i) => i.policy_id === open.id)!;
+
+      await ui.user.click(await screen.findByRole("button", { name: `Pay ${openInv.invoice_number}` }));
+      expect(await screen.findByRole("button", { name: "Pay ₹20,250" })).toBeInTheDocument();
+      expect(scrolled).toHaveBeenCalledTimes(1);
+
+      await ui.user.click(screen.getByRole("button", { name: `Receipt for ${paidInv.invoice_number}` }));
+      expect(await screen.findByRole("region", { name: "Receipt" })).toBeInTheDocument();
+      expect(scrolled).toHaveBeenCalledTimes(2);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
   });
 
   it("FE-008: paying activates the policy, shows a receipt and refreshes the policy status everywhere", async () => {

@@ -13,10 +13,11 @@ export interface JourneyStep {
   done: boolean;
 }
 
-/** Numbered steps (Product -> About you -> Cover -> Details); a step shows a tick once its fields are valid. */
-export function StepHeader({ steps }: { steps: JourneyStep[] }) {
+/** Numbered steps (Product -> About you -> Cover -> Details); a step shows a tick once its fields are valid.
+ *  `label` names the list for assistive tech (the quote journey keeps "Quote steps"); the columns follow the step count. */
+export function StepHeader({ steps, label = "Quote steps" }: { steps: JourneyStep[]; label?: string }) {
   return (
-    <ol aria-label="Quote steps" className="mb-6 grid grid-cols-4 gap-2">
+    <ol aria-label={label} className="mb-6 grid gap-2" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
       {steps.map((s, i) => (
         <li key={s.label} className="relative flex flex-col items-center text-center">
           {i < steps.length - 1 && (

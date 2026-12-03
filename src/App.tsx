@@ -14,6 +14,8 @@ import { AdminDashboard } from "./pages/admin/AdminDashboard.tsx";
 import { AdminKnowledgePage } from "./pages/admin/AdminKnowledge.tsx";
 import { AdminPlansPage } from "./pages/admin/AdminPlans.tsx";
 import { AdminPoliciesPage } from "./pages/admin/AdminPolicies.tsx";
+import { AdminSecurityPage } from "./pages/admin/AdminSecurity.tsx";
+import { AdminSecurityUserPage } from "./pages/admin/AdminSecurityUser.tsx";
 import { AdminUnderwritingPage } from "./pages/admin/AdminUnderwriting.tsx";
 import { ClientBillingPage } from "./pages/client/Billing.tsx";
 import { ClaimDetailPage, ClaimListPage, ClaimNewPage } from "./pages/client/Claims.tsx";
@@ -103,6 +105,8 @@ export function AppRoutes() {
             <Route path="billing" element={<AdminBillingPage />} />
             <Route path="underwriting" element={<AdminUnderwritingPage />} />
             <Route path="audit" element={<AdminAuditPage />} />
+            <Route path="security" element={<AdminSecurityPage />} />
+            <Route path="security/users/:userId" element={<AdminSecurityUserPage />} />
             <Route path="assistant" element={<AssistantPage />} />
             <Route path="knowledge" element={<AdminKnowledgePage />} />
             <Route path="plans" element={<AdminPlansPage />} />

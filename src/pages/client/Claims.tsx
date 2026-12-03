@@ -3,7 +3,7 @@ import { type FormEvent, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { isApiError } from "../../api/client.ts";
 import { api } from "../../api/endpoints.ts";
-import type { Claim, ClaimStatus } from "../../api/types.ts";
+import type { Claim, ClaimStatus, ClaimSubmission, CreateClaimSubmissionRequest } from "../../api/types.ts";
 import {
   Async,
   Button,
@@ -30,14 +30,24 @@ import {
   validateClaimForm,
 } from "../../domain/claimRules.ts";
 import { displayNumber, formatDate, formatDateTime, formatInr, humanize, parseRupees, todayUtc } from "../../lib/format.ts";
+import { validateClaimFile } from "../../lib/files.ts";
 import { PAGE_SIZE, usePageState } from "../../lib/hooks.ts";
 import { ClaimStageNote, ClaimTimeline, ClaimTracker } from "../../components/journey/ClaimVisuals.tsx";
+import { DocumentSlot, DocumentsProgress, isComplete, SubmittedDocuments } from "../../components/journey/ClaimDocuments.tsx";
+import { StepHeader, StepTitle } from "../../components/journey/QuoteControls.tsx";
 
-// ---- file a claim -------------------------------------------------------------------------------------------
+// ---- file a claim: details -> documents -> review ---------------------------------------------------------------
+type WizardStep = 1 | 2 | 3;
+
+/** A documents submission is tied to what the checklist depends on: policy, claim type and incident date. */
+const submissionKey = (v: Pick<CreateClaimSubmissionRequest, "policy_id" | "claim_type" | "incident_date">) =>
+  `${v.policy_id}|${v.claim_type}|${v.incident_date}`;
+
 export function ClaimNewPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [params] = useSearchParams();
+  const [step, setStep] = useState<WizardStep>(1);
   const [values, setValues] = useState<ClaimFormValues>({
     policy_id: params.get("policy") ?? "",
     claim_type: "",
@@ -46,11 +56,26 @@ export function ClaimNewPage() {
     claimed_amount_inr: "",
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submission, setSubmission] = useState<ClaimSubmission | null>(null);
+  const [preparedFor, setPreparedFor] = useState("");
+  const [uploading, setUploading] = useState<Record<string, boolean>>({});
+  const [slotErrors, setSlotErrors] = useState<Record<string, string>>({});
 
   // Only ACTIVE policies can have claims filed against them (04 section 2).
   const policies = useQuery({
     queryKey: ["policies", "active"],
     queryFn: () => api.policies.list({ status: "ACTIVE", page_size: 100 }),
+  });
+  // Step 1 -> 2: Rag derives the required documents from the policy's own wording (04 section 6.9).
+  const prepare = useMutation({
+    mutationFn: api.rag.createClaimSubmission,
+    onSuccess: (next, input) => {
+      setSubmission(next);
+      setPreparedFor(submissionKey(input));
+      setUploading({});
+      setSlotErrors({});
+      setStep(2);
+    },
   });
   const create = useMutation({
     mutationFn: api.claims.create,
@@ -59,22 +84,72 @@ export function ClaimNewPage() {
       await queryClient.invalidateQueries({ queryKey: ["notifications"] });
       navigate(`/client/claims/${claim.id}`);
     },
+    // A field problem is fixed where the field is, so go back to the details step.
+    onError: (err) => {
+      if (isApiError(err) && err.code === "VALIDATION_ERROR") setStep(1);
+    },
   });
 
   const set = (patch: Partial<ClaimFormValues>) => setValues((v) => ({ ...v, ...patch }));
 
-  function onSubmit(e: FormEvent) {
+  function onContinue(e: FormEvent) {
     e.preventDefault();
+    prepare.reset();
     create.reset();
     const found = validateClaimForm(values);
     setErrors(found);
     if (Object.keys(found).length > 0 || values.claim_type === "") return;
+    const input: CreateClaimSubmissionRequest = {
+      policy_id: values.policy_id,
+      claim_type: values.claim_type,
+      incident_date: values.incident_date,
+    };
+    // Same policy, type and date: keep the submission (and the files already uploaded). Anything else: a new one.
+    if (submission && preparedFor === submissionKey(input)) setStep(2);
+    else prepare.mutate(input);
+  }
+
+  async function upload(code: string, file: File) {
+    if (!submission) return;
+    const problem = validateClaimFile(file);
+    if (problem) {
+      setSlotErrors((s) => ({ ...s, [code]: problem }));
+      return;
+    }
+    setSlotErrors(({ [code]: _gone, ...rest }) => rest);
+    setUploading((u) => ({ ...u, [code]: true }));
+    try {
+      const next = await api.rag.uploadClaimDocument(submission.id, code, file);
+      const doc = next.documents.find((d) => d.requirement_code === code);
+      // Merge just this document: uploads to other slots may still be in flight and must not be overwritten.
+      setSubmission((prev) =>
+        prev?.id === next.id && doc
+          ? { ...prev, documents: [...prev.documents.filter((d) => d.requirement_code !== code), doc] }
+          : prev,
+      );
+    } catch (e) {
+      setSlotErrors((s) => ({ ...s, [code]: isApiError(e) ? e.message : "The upload failed. Try again." }));
+    } finally {
+      setUploading((u) => ({ ...u, [code]: false }));
+    }
+  }
+
+  function onSubmit() {
+    create.reset();
+    const found = validateClaimForm(values);
+    setErrors(found);
+    if (Object.keys(found).length > 0 || values.claim_type === "") {
+      setStep(1);
+      return;
+    }
+    const hasDocuments = submission !== null && (submission.requirements.length > 0 || submission.documents.length > 0);
     create.mutate({
       policy_id: values.policy_id,
       claim_type: values.claim_type,
       incident_date: values.incident_date,
       description: values.description.trim(),
       claimed_amount_inr: parseRupees(values.claimed_amount_inr) as number,
+      ...(hasDocuments ? { submission_id: submission.id } : {}),
     });
   }
 
@@ -85,87 +160,198 @@ export function ClaimNewPage() {
   const fieldError = (name: string) => errors[name] ?? serverFields[name];
   const noActive = policies.data && policies.data.items.length === 0;
 
+  const requirements = submission?.requirements ?? [];
+  const documents = submission?.documents ?? [];
+  const complete = submission !== null && isComplete(requirements, documents);
+  const anyUploading = Object.values(uploading).some(Boolean);
+  const hasChecklist = submission?.checklist_status === "READY" && requirements.length > 0;
+  const policyNumber = policies.data?.items.find((p) => p.id === values.policy_id)?.policy_number;
+
+  const steps = [
+    { label: "Details", done: step > 1 },
+    { label: "Documents", done: step > 2 },
+    { label: "Review", done: false },
+  ];
+
   return (
     <>
-      <PageHeader title="File a claim" subtitle="Tell us what happened. We'll review it and keep you updated." />
-      <form onSubmit={onSubmit} noValidate className="max-w-2xl space-y-4">
-        {noActive && (
-          <Notice tone="warning">
-            You have no active policies. Claims can only be filed against an active policy.{" "}
-            <Link to="/client/policies" className="font-medium underline">
-              View policies
-            </Link>
-          </Notice>
+      <PageHeader
+        eyebrow="File a claim"
+        title="File a claim"
+        subtitle="Tell us what happened, add the documents your policy asks for, and a claims officer takes it from there."
+      />
+      <div className="max-w-3xl">
+        <StepHeader steps={steps} label="Claim steps" />
+
+        {step === 1 && (
+          <form onSubmit={onContinue} noValidate className="space-y-4">
+            {noActive && (
+              <Notice tone="warning">
+                You have no active policies. Claims can only be filed against an active policy.{" "}
+                <Link to="/client/policies" className="font-medium underline">
+                  View policies
+                </Link>
+              </Notice>
+            )}
+            <Card title={<StepTitle n={1} done={false}>Claim details</StepTitle>}>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <SelectField
+                    label="Policy"
+                    value={values.policy_id}
+                    onChange={(e) => set({ policy_id: e.target.value })}
+                    error={fieldError("policy_id")}
+                    disabled={policies.isPending}
+                  >
+                    <option value="">{policies.isPending ? "Loading policies…" : "Select an active policy"}</option>
+                    {policies.data?.items.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.policy_number} — {humanize(p.product_type)} · {formatInr(p.coverage_amount_inr)} cover
+                      </option>
+                    ))}
+                  </SelectField>
+                  {policies.isError && <ErrorNotice error={policies.error} />}
+                </div>
+                <SelectField
+                  label="Claim type"
+                  value={values.claim_type}
+                  onChange={(e) => set({ claim_type: e.target.value as ClaimFormValues["claim_type"] })}
+                  error={fieldError("claim_type")}
+                >
+                  <option value="">Select a type</option>
+                  {CLAIM_TYPES.map((c) => (
+                    <option key={c} value={c}>
+                      {humanize(c)}
+                    </option>
+                  ))}
+                </SelectField>
+                <TextField
+                  label="Incident date"
+                  type="date"
+                  max={todayUtc()}
+                  value={values.incident_date}
+                  onChange={(e) => set({ incident_date: e.target.value })}
+                  error={fieldError("incident_date")}
+                />
+                <div className="sm:col-span-2">
+                  <TextAreaField
+                    label="What happened?"
+                    value={values.description}
+                    onChange={(e) => set({ description: e.target.value })}
+                    error={fieldError("description")}
+                    hint={`${DESCRIPTION_MIN} to ${DESCRIPTION_MAX} characters`}
+                  />
+                </div>
+                <TextField
+                  label="Amount claimed (₹)"
+                  inputMode="numeric"
+                  value={values.claimed_amount_inr}
+                  onChange={(e) => set({ claimed_amount_inr: e.target.value })}
+                  error={fieldError("claimed_amount_inr")}
+                  hint="Whole rupees"
+                />
+              </div>
+            </Card>
+            <ErrorNotice error={prepare.error} title="We couldn't prepare your documents checklist" />
+            <div className="flex gap-3">
+              <Button type="submit" loading={prepare.isPending}>
+                Continue to documents
+              </Button>
+              <Link to="/client/claims">
+                <Button variant="secondary">Cancel</Button>
+              </Link>
+            </div>
+          </form>
         )}
-        <Card>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="sm:col-span-2">
-              <SelectField
-                label="Policy"
-                value={values.policy_id}
-                onChange={(e) => set({ policy_id: e.target.value })}
-                error={fieldError("policy_id")}
-                disabled={policies.isPending}
-              >
-                <option value="">{policies.isPending ? "Loading policies…" : "Select an active policy"}</option>
-                {policies.data?.items.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.policy_number} — {humanize(p.product_type)} · {formatInr(p.coverage_amount_inr)} cover
-                  </option>
-                ))}
-              </SelectField>
-              {policies.isError && <ErrorNotice error={policies.error} />}
+
+        {step === 2 && submission && (
+          <div className="space-y-4">
+            <Card title={<StepTitle n={2} done={complete}>Your documents</StepTitle>}>
+              {hasChecklist ? (
+                <>
+                  {submission.wording && (
+                    <p className="mb-3 text-sm text-slate-600">
+                      Your policy's terms ({submission.wording.title}, version {submission.wording.version}) ask for these documents.
+                      Our system checks each one as you upload it.
+                    </p>
+                  )}
+                  <DocumentsProgress done={requirements.filter((r) => documents.some((d) => d.requirement_code === r.code)).length} total={requirements.length} />
+                  <ul aria-label="Required documents" className="grid gap-3 sm:grid-cols-2">
+                    {requirements.map((r) => (
+                      <DocumentSlot
+                        key={r.code}
+                        requirement={r}
+                        document={documents.find((d) => d.requirement_code === r.code)}
+                        uploading={uploading[r.code] === true}
+                        error={slotErrors[r.code]}
+                        onFile={(file) => void upload(r.code, file)}
+                      />
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <Notice tone="info">The terms of your policy don't list required documents. You can file your claim and an officer will review it.</Notice>
+              )}
+            </Card>
+            <div className="flex gap-3">
+              <Button variant="secondary" onClick={() => setStep(1)}>
+                Back
+              </Button>
+              <Button disabled={!complete || anyUploading} onClick={() => setStep(3)}>
+                Continue to review
+              </Button>
             </div>
-            <SelectField
-              label="Claim type"
-              value={values.claim_type}
-              onChange={(e) => set({ claim_type: e.target.value as ClaimFormValues["claim_type"] })}
-              error={fieldError("claim_type")}
-            >
-              <option value="">Select a type</option>
-              {CLAIM_TYPES.map((c) => (
-                <option key={c} value={c}>
-                  {humanize(c)}
-                </option>
-              ))}
-            </SelectField>
-            <TextField
-              label="Incident date"
-              type="date"
-              max={todayUtc()}
-              value={values.incident_date}
-              onChange={(e) => set({ incident_date: e.target.value })}
-              error={fieldError("incident_date")}
-            />
-            <div className="sm:col-span-2">
-              <TextAreaField
-                label="What happened?"
-                value={values.description}
-                onChange={(e) => set({ description: e.target.value })}
-                error={fieldError("description")}
-                hint={`${DESCRIPTION_MIN} to ${DESCRIPTION_MAX} characters`}
-              />
-            </div>
-            <TextField
-              label="Amount claimed (₹)"
-              inputMode="numeric"
-              value={values.claimed_amount_inr}
-              onChange={(e) => set({ claimed_amount_inr: e.target.value })}
-              error={fieldError("claimed_amount_inr")}
-              hint="Whole rupees"
-            />
           </div>
-        </Card>
-        <ErrorNotice error={create.error} title="We couldn't file your claim" />
-        <div className="flex gap-3">
-          <Button type="submit" loading={create.isPending}>
-            Submit claim
-          </Button>
-          <Link to="/client/claims">
-            <Button variant="secondary">Cancel</Button>
-          </Link>
-        </div>
-      </form>
+        )}
+
+        {step === 3 && submission && (
+          <div className="space-y-4">
+            <Card title={<StepTitle n={3} done={false}>Review your claim</StepTitle>}>
+              <DescriptionList
+                items={[
+                  { label: "Policy", value: policyNumber ?? "—" },
+                  { label: "Claim type", value: values.claim_type ? humanize(values.claim_type) : "—" },
+                  { label: "Incident date", value: formatDate(values.incident_date) },
+                  { label: "Amount claimed", value: formatInr(parseRupees(values.claimed_amount_inr)) },
+                ]}
+              />
+              <p className="mt-4 text-xs font-medium uppercase tracking-wide text-slate-500">What happened</p>
+              <p className="mt-1 whitespace-pre-wrap text-sm text-slate-800">{values.description.trim()}</p>
+            </Card>
+            <Card title="Documents">
+              {documents.length > 0 ? (
+                <SubmittedDocuments submission={submission} label="Documents to submit" />
+              ) : (
+                <p className="text-sm text-slate-600">No documents were requested for this claim.</p>
+              )}
+            </Card>
+            <Notice tone="info">A claims officer makes the final decision on every claim. You'll be notified at each step.</Notice>
+            {create.error && !(isApiError(create.error) && create.error.code === "VALIDATION_ERROR") && (
+              <ErrorNotice error={create.error} title="We couldn't file your claim" />
+            )}
+            <div className="flex gap-3">
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  create.reset();
+                  setStep(2);
+                }}
+              >
+                Back
+              </Button>
+              <Button loading={create.isPending} onClick={onSubmit}>
+                Submit claim
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {step === 1 && isApiError(create.error) && create.error.code === "VALIDATION_ERROR" && (
+          <div className="mt-4">
+            <ErrorNotice error={create.error} title="We couldn't file your claim" />
+          </div>
+        )}
+      </div>
     </>
   );
 }
@@ -281,6 +467,21 @@ function PayoutCard({ claim }: { claim: Claim }) {
   );
 }
 
+/** The documents filed with the claim and what the automatic check said about each (read-only; no verdict). */
+function ClaimDocumentsCard({ claim }: { claim: Claim }) {
+  const submission = useQuery({
+    queryKey: ["claim-submission", claim.submission_id],
+    queryFn: () => api.rag.claimSubmission(claim.submission_id as string),
+    enabled: Boolean(claim.submission_id),
+  });
+  if (!claim.submission_id) return null;
+  return (
+    <Card title="Documents">
+      <Async query={submission}>{(s) => <SubmittedDocuments submission={s} label="Submitted documents" />}</Async>
+    </Card>
+  );
+}
+
 export function ClaimDetailPage() {
   const { id = "" } = useParams();
   // Live tracker: poll until the claim reaches a terminal state.
@@ -329,6 +530,7 @@ export function ClaimDetailPage() {
                   </div>
                 )}
               </Card>
+              <ClaimDocumentsCard claim={c} />
               <PayoutCard claim={c} />
             </div>
             <Card title="History">

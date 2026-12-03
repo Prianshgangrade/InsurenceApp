@@ -57,7 +57,7 @@ export async function submitClaim(
   gw: FakeGateway,
   who: UserKey,
   policy: Policy,
-  overrides: Partial<{ claimed_amount_inr: number; claim_type: string; description: string }> = {},
+  overrides: Partial<{ claimed_amount_inr: number; claim_type: string; description: string; submission_id: string }> = {},
 ) {
   return gw.as(who).post<Claim>("/claims", {
     policy_id: policy.id,
@@ -80,6 +80,7 @@ export function seedClaims(gw: FakeGateway, policy: Policy, count: number, statu
       policy_id: policy.id,
       owner_user_id: policy.owner_user_id,
       status,
+      submission_id: null,
       claim_type: "DAMAGE",
       incident_date: todayIso(gw),
       description: `Seeded claim number ${i + 1}`,

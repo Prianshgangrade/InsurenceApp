@@ -138,6 +138,8 @@ export interface CreateClaimRequest {
   incident_date: ISODate;
   description: string;
   claimed_amount_inr: Rupees;
+  /** optional: a Rag ClaimSubmission (02 section 8.1) holding the claim's documents */
+  submission_id?: UUID | null;
 }
 export interface Claim {
   id: UUID;
@@ -145,6 +147,8 @@ export interface Claim {
   policy_id: UUID;
   owner_user_id: UUID;
   status: ClaimStatus;
+  /** the documents submission linked at filing time, else null */
+  submission_id: UUID | null;
   claim_type: ClaimType;
   incident_date: ISODate;
   description: string;
@@ -313,6 +317,96 @@ export interface RagAnswer {
   pii_removed: string[];
 }
 
+// ---- Claim documents and claim assessment (02 section 8.1) ---------------------------------------------------
+export type DocumentStatus = "ACCEPTED" | "NEEDS_ATTENTION";
+export interface RequiredDocument {
+  /** slug of the label: a-z 0-9 "-", unique within the list */
+  code: string;
+  label: string;
+  description: string | null;
+}
+export interface DocumentAnalysis {
+  readable: boolean;
+  detected_type: string | null;
+  matches_requirement: boolean | null;
+  document_date: ISODate | null;
+  total_amount_inr: Rupees | null;
+  summary: string | null;
+  /** client-facing sentences */
+  issues: string[];
+}
+export type ClaimDocumentContentType = "application/pdf" | "image/jpeg" | "image/png";
+export interface ClaimDocument {
+  requirement_code: string;
+  filename: string;
+  content_type: ClaimDocumentContentType;
+  size_bytes: number;
+  status: DocumentStatus;
+  analysis: DocumentAnalysis;
+  uploaded_at: ISODateTime;
+}
+export interface WordingRef {
+  doc_id: UUID;
+  title: string;
+  version: number;
+  effective_date: ISODate;
+}
+export type ChecklistStatus = "READY" | "NO_REQUIREMENTS" | "NO_WORDING";
+export interface ClaimSubmission {
+  id: UUID;
+  owner_user_id: UUID;
+  policy_id: UUID;
+  claim_type: ClaimType;
+  status: "OPEN" | "USED";
+  claim_id: UUID | null;
+  checklist_status: ChecklistStatus;
+  wording: WordingRef | null;
+  requirements: RequiredDocument[];
+  documents: ClaimDocument[];
+  complete: boolean;
+  created_at: ISODateTime;
+}
+export interface CreateClaimSubmissionRequest {
+  policy_id: UUID;
+  claim_type: ClaimType;
+  incident_date: ISODate;
+}
+export type Verdict = "ELIGIBLE" | "NOT_ELIGIBLE" | "NEEDS_REVIEW";
+export type WarningCode =
+  | "MISSING_DOCUMENTS"
+  | "DOCUMENT_NEEDS_ATTENTION"
+  | "AMOUNT_NOT_SUPPORTED"
+  | "NO_REQUIRED_DOCUMENTS"
+  | "NO_WORDING"
+  | "CITATION_UNVERIFIED"
+  | "NO_MODEL"
+  | "INJECTION_SUSPECTED";
+export interface ClaimAssessment {
+  claim_id: UUID;
+  submission_id: UUID | null;
+  policy_id: UUID;
+  state: "RUNNING" | "READY" | "FAILED";
+  verdict: Verdict | null;
+  summary: string | null;
+  reasons: { finding: string; clauses: Citation[] }[];
+  document_findings: {
+    requirement_code: string;
+    label: string;
+    present: boolean;
+    status: DocumentStatus | null;
+    finding: string;
+  }[];
+  warnings: { code: WarningCode; message: string }[];
+  wording: (WordingRef & { as_of: ISODate }) | null;
+  claimed_amount_inr: Rupees;
+  documented_amount_inr: Rupees | null;
+  max_payable_inr: Rupees;
+  assessor: "foundry" | "none";
+  error: string | null;
+  created_at: ISODateTime;
+  updated_at: ISODateTime;
+}
+
 // ---- Plans + recommendation (02 section 2.1) --------------------------------------------------------------
 export type PlanStatus = "ACTIVE" | "ARCHIVED";
 export interface PlanInput {
@@ -395,4 +489,56 @@ export interface CustomerSummary {
   email: string;
   phone: string;
   updated_at: ISODateTime;
+}
+
+// ---- Security: prompt-injection incidents and bans (02 section 10) ---------------------------------------------
+export type IncidentSource = "ASSISTANT_QUESTION" | "CLAIM_DESCRIPTION" | "CLAIM_DOCUMENT";
+export type IncidentPattern =
+  | "IGNORE_INSTRUCTIONS"
+  | "ROLE_OVERRIDE"
+  | "PROMPT_PROBE"
+  | "VERDICT_FORCING"
+  | "TAG_BREAKOUT"
+  | "CHAT_MARKUP"
+  | "JAILBREAK_PHRASE";
+export type IncidentStatus = "OPEN" | "DISMISSED";
+export interface SecurityIncident {
+  id: UUID;
+  user_id: UUID;
+  source: IncidentSource;
+  patterns: IncidentPattern[];
+  claim_id: UUID | null;
+  submission_id: UUID | null;
+  requirement_code: string | null;
+  /** Attacker-supplied text (PII-redacted, at most 200 characters). ADMIN eyes only. */
+  snippet: string;
+  status: IncidentStatus;
+  request_id: string | null;
+  created_at: ISODateTime;
+  reviewed_by_user_id: UUID | null;
+  reviewed_at: ISODateTime | null;
+}
+export type StandingStatus = "ACTIVE" | "BANNED";
+export interface UserStanding {
+  user_id: UUID;
+  status: StandingStatus;
+  incident_count: number;
+  open_incident_count: number;
+  last_incident_at: ISODateTime | null;
+  banned_at: ISODateTime | null;
+  banned_by_user_id: UUID | null;
+  ban_reason: string | null;
+  updated_at: ISODateTime;
+}
+export interface BanAction {
+  id: UUID;
+  user_id: UUID;
+  action: "BAN" | "UNBAN";
+  reason: string | null;
+  actor_user_id: UUID;
+  created_at: ISODateTime;
+}
+export interface UserSecurityRecord {
+  standing: UserStanding;
+  actions: BanAction[];
 }

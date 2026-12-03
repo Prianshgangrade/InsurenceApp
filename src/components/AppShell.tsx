@@ -33,6 +33,7 @@ const NAV: Record<Role, NavItem[]> = {
     { to: "/admin/billing", label: "Billing" },
     { to: "/admin/underwriting", label: "Underwriting" },
     { to: "/admin/audit", label: "Audit trail" },
+    { to: "/admin/security", label: "Security" },
     { to: "/admin/assistant", label: "Assistant" },
     { to: "/admin/plans", label: "Plans" },
     { to: "/admin/customers", label: "Customers" },

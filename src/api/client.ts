@@ -67,6 +67,10 @@ export interface RequestOptions {
   body?: unknown;
   /** false = do not attach the token and do not treat a 401 as "session expired" (login only). */
   auth?: boolean;
+  /** A non-JSON request body (an uploaded file's bytes). Sent as is: never JSON-stringified, never JSON content type. */
+  raw?: { data: ArrayBuffer | Uint8Array; contentType: string };
+  /** "blob" = return the response body as a Blob (a file download) instead of parsing JSON. Errors stay JSON. */
+  as?: "json" | "blob";
 }
 
 function buildUrl(path: string, query?: QueryParams): string {
@@ -93,21 +97,25 @@ function isErrorBody(value: unknown): value is ApiErrorBody {
 }
 
 export async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
-  const { query, body, auth = true } = options;
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const { query, body, auth = true, raw, as = "json" } = options;
+  // A file download takes whatever the file is: no Accept header (the browser's default applies).
+  const headers: Record<string, string> = as === "blob" ? {} : { Accept: "application/json" };
   if (auth) {
     const token = getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
   }
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  let requestBody: BodyInit | undefined;
+  if (raw) {
+    headers["Content-Type"] = raw.contentType;
+    requestBody = raw.data as BodyInit;
+  } else if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    requestBody = JSON.stringify(body);
+  }
 
   let response: Response;
   try {
-    response = await fetch(buildUrl(path, query), {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    response = await fetch(buildUrl(path, query), { method, headers, body: requestBody });
   } catch {
     throw new ApiClientError(
       0,
@@ -115,6 +123,8 @@ export async function request<T>(method: string, path: string, options: RequestO
       "Cannot reach the server. Check that the API gateway is running and try again.",
     );
   }
+
+  if (as === "blob" && response.ok) return (await response.blob()) as T;
 
   let payload: unknown = undefined;
   const text = await response.text();
@@ -143,4 +153,9 @@ export const http = {
   post: <T>(path: string, body?: unknown, options: Omit<RequestOptions, "body"> = {}) =>
     request<T>("POST", path, { ...options, body }),
   put: <T>(path: string, body?: unknown) => request<T>("PUT", path, { body }),
+  /** PUT a file's raw bytes (not JSON); `query` carries e.g. ?filename=. */
+  putRaw: <T>(path: string, data: ArrayBuffer | Uint8Array, contentType: string, query?: QueryParams) =>
+    request<T>("PUT", path, { raw: { data, contentType }, query }),
+  /** Authenticated GET of a file; resolves to the Blob. */
+  getBlob: (path: string) => request<Blob>("GET", path, { as: "blob" }),
 };

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { isApiError } from "../../api/client.ts";
 import { api } from "../../api/endpoints.ts";
@@ -145,6 +145,20 @@ function PayPanel({ invoice, onClose }: { invoice: Invoice; onClose: () => void 
   );
 }
 
+/** The pay form opens below a long invoice table and the receipt above it: scroll the panel into view when it
+ * appears, or a click on Pay / Receipt looks like it did nothing. */
+function BringIntoView({ children }: Readonly<{ children: ReactNode }>) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, []);
+  return (
+    <div ref={ref} className="scroll-mt-4">
+      {children}
+    </div>
+  );
+}
+
 function InvoicesTab() {
   const [params, setParams] = useSearchParams();
   const receiptId = params.get("receipt");
@@ -174,7 +188,9 @@ function InvoicesTab() {
         <Async query={receipt}>
           {(inv) =>
             inv.status === "PAID" ? (
-              <ReceiptPanel invoice={inv} onClose={closeReceipt} />
+              <BringIntoView key={inv.id}>
+                <ReceiptPanel invoice={inv} onClose={closeReceipt} />
+              </BringIntoView>
             ) : (
               <Notice tone="info">No receipt yet — {inv.invoice_number} is {humanize(inv.status).toLowerCase()}.</Notice>
             )
@@ -254,7 +270,11 @@ function InvoicesTab() {
           )
         }
       </Async>
-      {paying && <PayPanel key={paying.id} invoice={paying} onClose={() => setPaying(null)} />}
+      {paying && (
+        <BringIntoView key={paying.id}>
+          <PayPanel invoice={paying} onClose={() => setPaying(null)} />
+        </BringIntoView>
+      )}
     </div>
   );
 }

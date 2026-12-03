@@ -1,9 +1,9 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { API_BASE_URL } from "../src/api/client.ts";
+import { reachReview } from "./support/claimFlow.ts";
 import { createFakeGateway, USERS } from "./support/fakeGateway.ts";
 import { renderApp } from "./support/render.tsx";
-import { todayIso } from "./support/data.ts";
 
 // The two end-to-end journeys of the product, driven through the real UI against the fake gateway (the six
 // backend services are not involved). They mirror harness/verify_local.py's journey.client / journey.admin.
@@ -72,11 +72,8 @@ describe("end-to-end journeys", () => {
     // file a claim against it
     await ui.user.click(screen.getByRole("link", { name: "Claims" }));
     await ui.user.click((await screen.findAllByRole("link", { name: "File a claim" }))[0]);
-    await ui.user.selectOptions(await screen.findByLabelText("Policy"), policy.id);
-    await ui.user.selectOptions(screen.getByLabelText("Claim type"), "ACCIDENT");
-    fireEvent.change(screen.getByLabelText("Incident date"), { target: { value: todayIso(gw) } });
-    await ui.user.type(screen.getByLabelText("What happened?"), "Hit by another car while parked outside.");
-    await ui.user.type(screen.getByLabelText("Amount claimed (₹)"), "100000");
+    // details -> the documents the policy's terms ask for -> review -> submit
+    await reachReview(ui, gw, { policy: policy.id, type: "ACCIDENT", description: "Hit by another car while parked outside.", amount: "100000" });
     await ui.user.click(screen.getByRole("button", { name: "Submit claim" }));
     const claim = await waitFor(() => {
       expect(gw.state.claims).toHaveLength(1);

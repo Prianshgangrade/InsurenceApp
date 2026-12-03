@@ -1,23 +1,12 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { continueToDocuments, fillClaimForm, reachReview } from "./support/claimFlow.ts";
 import { activePolicy, approvedClaim, buyPolicy, HEALTH_INPUT, submitClaim, todayIso } from "./support/data.ts";
-import { createFakeGateway, type FakeGateway } from "./support/fakeGateway.ts";
+import { createFakeGateway } from "./support/fakeGateway.ts";
 import { renderApp } from "./support/render.tsx";
 
 const rowOf = (target: string | RegExp | HTMLElement) =>
   within((target instanceof HTMLElement ? target : screen.getByText(target)).closest("tr") as HTMLElement);
-
-async function fillClaimForm(
-  ui: ReturnType<typeof renderApp>,
-  gw: FakeGateway,
-  values: { policy?: string; type?: string; date?: string; description?: string; amount?: string },
-) {
-  if (values.policy) await ui.user.selectOptions(screen.getByLabelText("Policy"), values.policy);
-  if (values.type) await ui.user.selectOptions(screen.getByLabelText("Claim type"), values.type);
-  fireEvent.change(screen.getByLabelText("Incident date"), { target: { value: values.date ?? todayIso(gw) } });
-  if (values.description) await ui.user.type(screen.getByLabelText("What happened?"), values.description);
-  if (values.amount) await ui.user.type(screen.getByLabelText("Amount claimed (₹)"), values.amount);
-}
 
 describe("file a claim", () => {
   it("FE-010: only ACTIVE policies can be chosen and the incident date cannot be in the future", async () => {
@@ -37,7 +26,7 @@ describe("file a claim", () => {
     const ui = renderApp({ gateway: gw, as: "alice", route: "/client/claims/new" });
     await screen.findByRole("option", { name: /POL-/ });
     const before = gw.log.length;
-    await ui.user.click(screen.getByRole("button", { name: "Submit claim" }));
+    await continueToDocuments(ui);
     expect(await screen.findByText("Choose the policy this claim is for.")).toBeInTheDocument();
     expect(screen.getByText("Choose a claim type.")).toBeInTheDocument();
     expect(screen.getByText("Enter the date of the incident.")).toBeInTheDocument();
@@ -46,7 +35,7 @@ describe("file a claim", () => {
 
     const tomorrow = new Date(gw.now() + 86_400_000).toISOString().slice(0, 10);
     await fillClaimForm(ui, gw, { policy: gw.state.policies[0].id, type: "THEFT", date: tomorrow, description: "short", amount: "12.5" });
-    await ui.user.click(screen.getByRole("button", { name: "Submit claim" }));
+    await continueToDocuments(ui);
     expect(await screen.findByText("The incident date cannot be in the future.")).toBeInTheDocument();
     expect(screen.getByText("Describe what happened in 10 to 2000 characters.")).toBeInTheDocument();
     expect(screen.getByText("Enter a whole-rupee amount of at least ₹1.")).toBeInTheDocument();
@@ -54,18 +43,19 @@ describe("file a claim", () => {
     expect(gw.state.claims).toHaveLength(0);
   });
 
-  it("FE-010: a valid claim is filed through the gateway and opens its status page", async () => {
+  it("FE-010: a valid claim is filed through the gateway with its documents and opens its status page", async () => {
     const gw = createFakeGateway();
     const { policy } = await activePolicy(gw, "alice");
     const ui = renderApp({ gateway: gw, as: "alice", route: "/client/claims/new" });
     await screen.findByRole("option", { name: /POL-/ });
-    await fillClaimForm(ui, gw, { policy: policy.id, type: "ACCIDENT", description: "Rear-ended at a signal, bumper cracked.", amount: "1,00,000" });
+    await reachReview(ui, gw, { policy: policy.id, type: "ACCIDENT", description: "Rear-ended at a signal, bumper cracked.", amount: "1,00,000" });
     await ui.user.click(screen.getByRole("button", { name: "Submit claim" }));
 
     await waitFor(() => expect(ui.location()).toMatch(/^\/client\/claims\/[0-9a-f-]{36}$/));
     const [claim] = gw.state.claims;
     expect(await screen.findByRole("heading", { name: claim.claim_number })).toBeInTheDocument();
     expect(claim).toMatchObject({ status: "SUBMITTED", claimed_amount_inr: 100_000, claim_type: "ACCIDENT", policy_id: policy.id });
+    expect(claim.submission_id).toBe(gw.state.submissions[0].id);
     expect(screen.getByText("Rear-ended at a signal, bumper cracked.")).toBeInTheDocument();
   });
 
@@ -88,7 +78,7 @@ describe("file a claim", () => {
     const { policy } = await activePolicy(gw, "alice"); // coverage Rs 5,00,000
     const ui = renderApp({ gateway: gw, as: "alice", route: "/client/claims/new" });
     await screen.findByRole("option", { name: /POL-/ });
-    await fillClaimForm(ui, gw, { policy: policy.id, type: "DAMAGE", description: "Total loss of the vehicle.", amount: "600000" });
+    await reachReview(ui, gw, { policy: policy.id, type: "DAMAGE", description: "Total loss of the vehicle.", amount: "600000" });
     await ui.user.click(screen.getByRole("button", { name: "Submit claim" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The claimed amount exceeds the policy's coverage amount.");
     expect(gw.state.claims).toHaveLength(0);
@@ -101,8 +91,9 @@ describe("file a claim", () => {
     await screen.findByRole("option", { name: /POL-/ });
     const yesterday = new Date(gw.now() - 86_400_000).toISOString().slice(0, 10);
     await fillClaimForm(ui, gw, { policy: policy.id, type: "THEFT", date: yesterday, description: "Bike stolen from the parking lot.", amount: "50000" });
-    await ui.user.click(screen.getByRole("button", { name: "Submit claim" }));
+    await continueToDocuments(ui); // Rag checks the policy's period (call J) before it asks for any document
     expect(await screen.findByRole("alert")).toHaveTextContent("outside the policy's coverage period");
+    expect(gw.state.submissions).toHaveLength(0);
   });
 
   it("FE-010: shows POLICY_NOT_ACTIVE and keeps the form filled in", async () => {
@@ -112,8 +103,13 @@ describe("file a claim", () => {
     const ui = renderApp({ gateway: gw, as: "alice", route: "/client/claims/new" });
     await screen.findByRole("option", { name: /POL-/ });
     await fillClaimForm(ui, gw, { policy: policy.id, type: "OTHER", description: "Something happened to it.", amount: "1000" });
-    await ui.user.click(screen.getByRole("button", { name: "Submit claim" }));
+    await continueToDocuments(ui); // AUTO + OTHER: the wording lists no required documents, so the next step is just a notice
+    await screen.findByText(/don't list required documents/);
+    await ui.user.click(screen.getByRole("button", { name: "Continue to review" }));
+    await ui.user.click(await screen.findByRole("button", { name: "Submit claim" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Claims can only be filed against an active policy.");
+    await ui.user.click(screen.getByRole("button", { name: "Back" }));
+    await ui.user.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByLabelText("What happened?")).toHaveValue("Something happened to it.");
   });
 
@@ -124,7 +120,11 @@ describe("file a claim", () => {
     const ui = renderApp({ gateway: gw, as: "alice", route: "/client/claims/new" });
     await screen.findByRole("option", { name: /POL-/ });
     await fillClaimForm(ui, gw, { policy: policy.id, type: "OTHER", description: "Something happened to it.", amount: "1000" });
-    await ui.user.click(screen.getByRole("button", { name: "Submit claim" }));
+    await continueToDocuments(ui);
+    await screen.findByText(/don't list required documents/);
+    await ui.user.click(screen.getByRole("button", { name: "Continue to review" }));
+    await ui.user.click(await screen.findByRole("button", { name: "Submit claim" }));
+    // a field problem sends the client back to the details step, where the field shows it
     await waitFor(() => expect(screen.getByLabelText("What happened?")).toHaveAccessibleDescription("contains unsupported characters"));
   });
 });

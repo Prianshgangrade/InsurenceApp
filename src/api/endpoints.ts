@@ -1,6 +1,7 @@
 // One typed function per gateway route in context/02-api-contracts.md. Paths are PUBLIC paths minus /api/v1
 // (the base URL already includes it). /internal/* is never called from here.
-import { http } from "./client.ts";
+import { readFileBytes } from "../lib/files.ts";
+import { http, isApiError } from "./client.ts";
 import type {
   Assessment,
   AuditEvent,
@@ -8,12 +9,17 @@ import type {
   AuthToken,
   BillingSummary,
   Claim,
+  ClaimAssessment,
   ClaimStats,
   ClaimStatus,
+  ClaimSubmission,
   CreateClaimRequest,
+  CreateClaimSubmissionRequest,
   DocType,
   DocumentIn,
   EntityType,
+  IncidentSource,
+  IncidentStatus,
   Invoice,
   InvoiceStatus,
   LedgerAccount,
@@ -43,8 +49,12 @@ import type {
   Requirements,
   RecommendationResult,
   RiskTier,
+  SecurityIncident,
+  StandingStatus,
   SystemHealth,
   User,
+  UserSecurityRecord,
+  UserStanding,
   UUID,
 } from "./types.ts";
 
@@ -91,6 +101,8 @@ export const api = {
     approve: (id: UUID, approved_amount_inr: number, note?: string) =>
       http.post<Claim>(`/claims/${id}/approve`, note ? { approved_amount_inr, note } : { approved_amount_inr }),
     reject: (id: UUID, reason: string) => http.post<Claim>(`/claims/${id}/reject`, { reason }),
+    /** ADMIN: ask Rag to (re)run the claim assessment (02 section 4); the result is read with api.rag.claimAssessment. */
+    runAssessment: (id: UUID) => http.post<{ claim_id: UUID; state: "RUNNING" }>(`/claims/${id}/assessment`, {}),
   },
   billing: {
     invoices: (q: PageParams & { status?: InvoiceStatus; policy_id?: UUID } = {}) =>
@@ -135,6 +147,39 @@ export const api = {
     documents: (q: PageParams & { doc_type?: DocType; policy_plan_id?: ProductType } = {}) =>
       http.get<Page<RagDocument>>("/rag/documents", q),
     addDocument: (doc: DocumentIn) => http.post<RagDocument>("/rag/documents", doc),
+    // ---- claim documents + assessment (02 section 8.1) ----
+    createClaimSubmission: (input: CreateClaimSubmissionRequest) => http.post<ClaimSubmission>("/rag/claim-submissions", input),
+    claimSubmission: (id: UUID) => http.get<ClaimSubmission>(`/rag/claim-submissions/${id}`),
+    /** PUT the file's raw bytes (not JSON); the server replaces any earlier file for that requirement. */
+    uploadClaimDocument: async (submissionId: UUID, requirementCode: string, file: File) =>
+      http.putRaw<ClaimSubmission>(
+        `/rag/claim-submissions/${submissionId}/documents/${encodeURIComponent(requirementCode)}`,
+        await readFileBytes(file),
+        file.type,
+        { filename: file.name },
+      ),
+    /** Authenticated download of a stored claim document, for viewing. */
+    claimDocumentBlob: (submissionId: UUID, requirementCode: string) =>
+      http.getBlob(`/rag/claim-submissions/${submissionId}/documents/${encodeURIComponent(requirementCode)}/file`),
+    /** ADMIN. `null` = no assessment yet (404). */
+    claimAssessment: async (claimId: UUID): Promise<ClaimAssessment | null> => {
+      try {
+        return await http.get<ClaimAssessment>(`/rag/claim-assessments/${claimId}`);
+      } catch (e) {
+        if (isApiError(e) && e.status === 404) return null;
+        throw e;
+      }
+    },
+  },
+  /** ADMIN only (02 section 10): prompt-injection incidents and the ban list. Nothing here is ever automatic. */
+  security: {
+    incidents: (q: PageParams & { status?: IncidentStatus; user_id?: UUID; source?: IncidentSource } = {}) =>
+      http.get<Page<SecurityIncident>>("/security/incidents", q),
+    dismiss: (id: UUID) => http.post<SecurityIncident>(`/security/incidents/${id}/dismiss`, {}),
+    users: (q: PageParams & { status?: StandingStatus } = {}) => http.get<Page<UserStanding>>("/security/users", q),
+    user: (userId: UUID) => http.get<UserSecurityRecord>(`/security/users/${userId}`),
+    ban: (userId: UUID, reason: string) => http.post<UserStanding>(`/security/users/${userId}/ban`, { reason }),
+    unban: (userId: UUID, reason: string | null) => http.post<UserStanding>(`/security/users/${userId}/unban`, { reason }),
   },
   audit: {
     list: (

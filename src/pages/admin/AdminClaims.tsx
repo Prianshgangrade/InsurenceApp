@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/endpoints.ts";
 import type { Claim, ClaimStatus, Page } from "../../api/types.ts";
 import { ClaimActionPanel } from "../../components/ClaimActions.tsx";
+import { AssessmentCard, RecommendationBadge } from "../../components/journey/AssessmentCard.tsx";
 import {
   Async,
   Card,
@@ -79,7 +80,10 @@ export function AdminClaimsPage() {
 
   return (
     <>
-      <PageHeader title="Claims queue" subtitle="Triage, review and settle claims. Risk comes from the policy's underwriting assessment." />
+      <PageHeader
+        title="Claims queue"
+        subtitle="Triage, review and settle claims. Risk is the policy's underwriting score from when it was bought; the recommendation is the AI model's advice on this claim. You decide."
+      />
       <div className="mb-4 max-w-xs">
         <SelectField label="Show" value={filter} onChange={(e) => setFilter(e.target.value as Filter)}>
           <option value="OPEN">Open queue (submitted + under review)</option>
@@ -107,7 +111,7 @@ export function AdminClaimsPage() {
               <table className={t.table}>
                 <thead>
                   <tr>
-                    {["Claim", "Policy", "Risk", "Type", "Claimed", "Max payable", "Status", "Filed", "Actions"].map((h) => (
+                    {["Claim", "Policy", "Risk at purchase", "Recommendation", "Type", "Claimed", "Max payable", "Status", "Filed", "Actions"].map((h) => (
                       <th key={h} scope="col" className={t.th}>
                         {h}
                       </th>
@@ -125,6 +129,9 @@ export function AdminClaimsPage() {
                       <td className={t.td}>{displayNumber("POL", c.policy_id)}</td>
                       <td className={t.td}>
                         <PolicyRisk policyId={c.policy_id} />
+                      </td>
+                      <td className={t.td}>
+                        <RecommendationBadge claimId={c.id} />
                       </td>
                       <td className={t.td}>{humanize(c.claim_type)}</td>
                       <td className={t.td}>{formatInr(c.claimed_amount_inr)}</td>
@@ -179,10 +186,28 @@ export function AdminClaimDetailPage() {
               <Card title="Decision">
                 <ClaimActionPanel claim={c} />
               </Card>
+              <AssessmentCard claim={c} />
               <Card title="Claim">
                 <DescriptionList
                   items={[
-                    { label: "Underwriting risk", value: <PolicyRisk policyId={c.policy_id} /> },
+                    {
+                      label: "Underwriting risk (at purchase)",
+                      value: (
+                        <span className="inline-flex flex-wrap items-center gap-2">
+                          <PolicyRisk policyId={c.policy_id} />
+                          <span className="text-xs text-slate-500">set when the policy was bought, not a rating of this claim</span>
+                        </span>
+                      ),
+                    },
+                    {
+                      label: "Model recommendation",
+                      value: (
+                        <span className="inline-flex flex-wrap items-center gap-2">
+                          <RecommendationBadge claimId={c.id} />
+                          <span className="text-xs text-slate-500">advice only, you decide</span>
+                        </span>
+                      ),
+                    },
                     { label: "Incident date", value: formatDate(c.incident_date) },
                     { label: "Amount claimed", value: formatInr(c.claimed_amount_inr) },
                     { label: "Max payable", value: formatInr(maxPayable(c)) },
