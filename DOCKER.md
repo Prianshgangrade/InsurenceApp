@@ -141,7 +141,7 @@ The workflow at `.github/workflows/docker-ci-cd.yml` automates:
 ### Optional GitHub Secrets for Automatic VM Deployment
 - `VM_HOST` — VM public IP address
 - `VM_USER` — SSH username (for example `azureuser`)
-- `VM_SSH_KEY` — private SSH key matching the VM's `~/.ssh/authorized_keys`
+- `VM_PASSWORD` **or** `VM_SSH_KEY` — SSH password for `VM_USER`, or private SSH key matching `~/.ssh/authorized_keys`
 - `VM_APP_DIR` — repo folder on the VM (defaults to `InsurenceApp`)
 
 ### Pulling Docker Hub images manually on the VM

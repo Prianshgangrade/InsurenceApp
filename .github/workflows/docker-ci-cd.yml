@@ -121,31 +121,54 @@ jobs:
           VM_HOST: ${{ secrets.VM_HOST }}
           VM_USER: ${{ secrets.VM_USER }}
           VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          VM_PASSWORD: ${{ secrets.VM_PASSWORD }}
           VM_APP_DIR: ${{ secrets.VM_APP_DIR }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          if [ -z "$VM_HOST" ] || [ -z "$VM_USER" ] || [ -z "$VM_SSH_KEY" ]; then
-            echo "VM_HOST / VM_USER / VM_SSH_KEY secrets are not configured; skipping automatic VM deploy."
+          if [ -z "$VM_HOST" ] || [ -z "$VM_USER" ] || { [ -z "$VM_SSH_KEY" ] && [ -z "$VM_PASSWORD" ]; }; then
+            echo "VM_HOST / VM_USER / (VM_SSH_KEY or VM_PASSWORD) secrets are not configured; skipping automatic VM deploy."
             echo "Pull manually on the VM with: cd ~/InsurenceApp && git pull && docker compose pull && docker compose up -d"
             exit 0
           fi
 
           APP_DIR="${VM_APP_DIR:-InsurenceApp}"
-          KEY_FILE="$(mktemp)"
-          trap 'rm -f "$KEY_FILE"' EXIT
-          printf '%s\n' "$VM_SSH_KEY" > "$KEY_FILE"
-          chmod 600 "$KEY_FILE"
-
-          ssh -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new "$VM_USER@$VM_HOST" bash -s <<EOF
-            set -euo pipefail
-            cd "$APP_DIR"
-            git pull --ff-only
+          REMOTE_SCRIPT="$(cat <<EOF
+          set -euo pipefail
+          cd "$APP_DIR"
+          git pull --ff-only
+          if [ -f .env ]; then
             if grep -q '^DOCKERHUB_USERNAME=' .env; then
               sed -i "s|^DOCKERHUB_USERNAME=.*|DOCKERHUB_USERNAME=$DOCKERHUB_USERNAME|" .env
             else
               printf '\nDOCKERHUB_USERNAME=%s\n' "$DOCKERHUB_USERNAME" >> .env
             fi
-            docker compose pull
-            docker compose up -d --remove-orphans
-            docker compose ps
+          else
+            echo "ERROR: .env not found in $APP_DIR on VM. Copy .env.example to .env first." >&2
+            exit 1
+          fi
+          docker compose pull
+          docker compose up -d --remove-orphans
+          docker compose ps
           EOF
+          )"
+
+          if [ -n "$VM_PASSWORD" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+            export SSHPASS="$VM_PASSWORD"
+            printf '%s\n' "$REMOTE_SCRIPT" | sshpass -e ssh \
+              -o StrictHostKeyChecking=accept-new \
+              -o PreferredAuthentications=password \
+              -o PubkeyAuthentication=no \
+              "$VM_USER@$VM_HOST" bash -s
+          else
+            KEY_FILE="$(mktemp)"
+            trap 'rm -f "$KEY_FILE"' EXIT
+            printf '%s\n' "$VM_SSH_KEY" | tr -d '\r' > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            if ! grep -q -- '-----BEGIN' "$KEY_FILE"; then
+              echo "ERROR: VM_SSH_KEY is not a valid PEM/OpenSSH private key (must start with -----BEGIN ... PRIVATE KEY-----)." >&2
+              echo "Either paste the full private key into VM_SSH_KEY, or remove VM_SSH_KEY and set VM_PASSWORD instead." >&2
+              exit 1
+            fi
+            printf '%s\n' "$REMOTE_SCRIPT" | ssh -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new "$VM_USER@$VM_HOST" bash -s
+          fi
