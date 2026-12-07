@@ -1,0 +1,22 @@
+"""POST /internal/claim-assessments (02 §8.1, call K): Claims asks for a recommendation on a filed claim. Service to
+service only (X-Internal-Key, user headers ignored). Answers 202 at once; the assessment runs in the background."""
+
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, Request
+
+from app.claim_flow import accept_assessment, run_assessment
+from app.domain.redact import redact
+from app.schemas import AssessmentIn
+
+router = APIRouter()
+
+
+@router.post("/internal/claim-assessments", status_code=202)
+def request_assessment(body: AssessmentIn, request: Request, background: BackgroundTasks) -> dict[str, Any]:
+    state = request.app.state
+    req = body.model_dump()
+    req["description"] = redact(req["description"])[0]  # 04 §6.8: the stored request never holds the original text
+    accept_assessment(state, req)
+    background.add_task(run_assessment, state, req["claim_id"], request.state.request_id)
+    return {"claim_id": req["claim_id"], "state": "RUNNING"}

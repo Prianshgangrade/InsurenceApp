@@ -1,0 +1,1679 @@
+{
+  "meta": {
+    "schema": "features.v1",
+    "currency": "INR - whole rupees, fields end in _inr (CLAUDE.md)",
+    "rules": [
+      "An agent may change ONLY a feature's `passes` (false -> true), and only after running its `test_cmd` in this session and seeing exit code 0.",
+      "Never add, delete, reword or reorder features, and never edit test_cmd. Propose changes to the human. `python harness/hooks/dispatch.py check-features` enforces this against git HEAD.",
+      "Work in file order: INF first, then one service at a time in build order (notify, underwriting, policy, billing, claims, gateway, frontend), E2E last. Finish a service before starting the next.",
+      "Every feature needs at least one test whose name carries its id: pytest `test_POL_003_*` (matched by -k), vitest/jest title starting `POL-003: ` (matched by -t). passes=true with no such test fails check-features.",
+      "If a test fails, fix the code. Never weaken a test or edit context/ to match code.",
+      "After flipping passes, run `python harness/hooks/dispatch.py sync-progress` and update harness/progress.md."
+    ],
+    "test_cmd_conventions": {
+      "shell": "bash, run from the repo root (Git Bash on Windows)",
+      "python_services": "cd services/<svc> && python -m pytest tests -q -k <ID_with_underscores>   (activate the service venv first)",
+      "node_services_and_frontend": "cd services/<svc> | frontend && npm test -- -t <ID>   (npm scripts required: lint, typecheck, test; build for frontend)",
+      "e2e": "python harness/verify_local.py --only <glob>   (needs infra + all six services running)",
+      "infra": "docker compose -f docker-compose.infra.yml ..."
+    }
+  },
+  "features": [
+    {
+      "id": "INF-001",
+      "service": "infra",
+      "role": "SYSTEM",
+      "description": "PostgreSQL container is healthy; policy_db and billing_db exist, each reachable by its own login (policy_svc, billing_svc).",
+      "test_cmd": "docker compose -f docker-compose.infra.yml up -d --wait postgres && docker compose -f docker-compose.infra.yml exec -T postgres sh -c \"psql -U policy_svc -d policy_db -tAc 'select 1' && psql -U billing_svc -d billing_db -tAc 'select 1'\"",
+      "passes": false
+    },
+    {
+      "id": "INF-002",
+      "service": "infra",
+      "role": "SYSTEM",
+      "description": "MongoDB container is healthy; claims_db and notify_db exist, each reachable by its own user (claims_svc, notify_svc).",
+      "test_cmd": "docker compose -f docker-compose.infra.yml up -d --wait mongo && docker compose -f docker-compose.infra.yml exec -T mongo sh -c \"mongosh --quiet 'mongodb://claims_svc:claims_pw@localhost:27017/claims_db?authSource=claims_db' --eval 'db.runCommand({ping:1}).ok' && mongosh --quiet 'mongodb://notify_svc:notify_pw@localhost:27017/notify_db?authSource=notify_db' --eval 'db.runCommand({ping:1}).ok'\"",
+      "passes": false
+    },
+    {
+      "id": "INF-003",
+      "service": "infra",
+      "role": "SYSTEM",
+      "description": "Redis container is healthy and answers PING on localhost:6379 (db 0).",
+      "test_cmd": "docker compose -f docker-compose.infra.yml up -d --wait redis && docker compose -f docker-compose.infra.yml exec -T redis redis-cli ping | grep -q PONG",
+      "passes": false
+    },
+    {
+      "id": "INF-004",
+      "service": "infra",
+      "role": "SYSTEM",
+      "description": "Database-per-service isolation: policy_svc cannot open billing_db and vice-versa; claims_svc cannot read notify_db and vice-versa.",
+      "test_cmd": "! (docker compose -f docker-compose.infra.yml exec -T postgres psql -U policy_svc -d billing_db -c \"select 1\" >/dev/null 2>&1) && ! (docker compose -f docker-compose.infra.yml exec -T postgres psql -U billing_svc -d policy_db -c \"select 1\" >/dev/null 2>&1) && ! (docker compose -f docker-compose.infra.yml exec -T mongo mongosh --quiet \"mongodb://claims_svc:claims_pw@localhost:27017/notify_db?authSource=claims_db\" --eval \"db.audit_events.countDocuments({})\" >/dev/null 2>&1) && ! (docker compose -f docker-compose.infra.yml exec -T mongo mongosh --quiet \"mongodb://notify_svc:notify_pw@localhost:27017/claims_db?authSource=notify_db\" --eval \"db.claims.countDocuments({})\" >/dev/null 2>&1)",
+      "passes": false
+    },
+    {
+      "id": "NTF-001",
+      "service": "notify",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 Health{service:'notify',checks:{mongo}} when Mongo is reachable, 503 with status DOWN when not (02 §0.1).",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_001\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-002",
+      "service": "notify",
+      "role": "SYSTEM",
+      "description": "Cross-cutting guard: every route except /health needs X-Internal-Key (401 UNAUTHENTICATED); uniform {error:{code,message}} for 404/422/500 (FastAPI defaults overridden); X-Request-Id echoed and logged.",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_002\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-003",
+      "service": "notify",
+      "role": "SYSTEM",
+      "description": "POST /internal/events stores one audit event (request_id from X-Request-Id) and returns 201 {audit_event_id, notification_id:null} (02 §6).",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_003\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-004",
+      "service": "notify",
+      "role": "SYSTEM",
+      "description": "POST /internal/events creates a notification iff BOTH recipient_user_id and notification are non-null; returns its id as notification_id.",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_004\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-005",
+      "service": "notify",
+      "role": "SYSTEM",
+      "description": "POST /internal/events validation -> 422 VALIDATION_ERROR: event_type regex ^[A-Z][A-Z0-9_]{2,63}$, summary 1..300, title 1..100, message 1..500, data <= 4 KB, enums for actor_role/entity_type, unknown fields.",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_005\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-006",
+      "service": "notify",
+      "role": "CLIENT",
+      "description": "GET /notifications returns only the caller's notifications: filter unread, unread_count, pagination, newest first (02 §6).",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_006\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-007",
+      "service": "notify",
+      "role": "CLIENT",
+      "description": "POST /notifications/{id}/read marks own notification read (idempotent, sets read_at); 404 NOT_FOUND for missing or another user's.",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_007\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-008",
+      "service": "notify",
+      "role": "CLIENT",
+      "description": "POST /notifications/read-all marks all of the caller's notifications read and returns {updated:n}.",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_008\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-009",
+      "service": "notify",
+      "role": "ADMIN",
+      "description": "GET /audit/events: filters event_type, entity_type, entity_id, actor_user_id, from/to (inclusive), pagination, newest first.",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_009\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-010",
+      "service": "notify",
+      "role": "ADMIN",
+      "description": "GET /audit/events/{id}: 200 AuditEvent, 404 NOT_FOUND for unknown id.",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_010\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-011",
+      "service": "notify",
+      "role": "CLIENT",
+      "description": "RBAC: CLIENT gets 403 FORBIDDEN on /audit/*; no route is public except /health (04 §5).",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_011\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-012",
+      "service": "notify",
+      "role": "SYSTEM",
+      "description": "audit_events is append-only (no update/delete route or code path) and the indexes in 03 §6 are created idempotently at startup.",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_012\"",
+      "passes": true
+    },
+    {
+      "id": "NTF-013",
+      "service": "notify",
+      "role": "SYSTEM",
+      "description": "The PLAN entity type (plan catalog events from Policy) is accepted and read back in the audit trail; unknown entity types are still rejected (02 §6).",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_013\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-001",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 Health{service:'underwriting',checks:{redis}}, 503 when Redis is down.",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_001\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-002",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "Cross-cutting guard: X-Internal-Key required (401), uniform error shape for 404/422/500, X-Request-Id echoed.",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_002\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-003",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "Input validation (04 §1.1): ranges per product, deductible <= 20% of coverage, exact risk_attributes keys per product (missing/extra/wrong-product keys -> 422 with details).",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_003\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-004",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "Pure score function: BASE 20 + AGE band (18-24:15, 25-34:5, 35-54:0, 55-64:8, 65+:15) + PRIOR_CLAIMS 6*min(n,5); clamp to 100; boundary ages tested (04 §1.2).",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_004\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-005",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "AUTO factors VEHICLE_AGE (0-2:0, 3-9:3, 10+:8) and ANNUAL_MILEAGE (<=10000:0, <=20000:5, else 10) incl. boundary values.",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_005\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-006",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "HEALTH factors SMOKER (+20) and BMI bands (<18.5:5, <25:0, <30:5, <35:10, else 15) incl. boundary values 18.5/25/30/35.",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_006\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-007",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "HOME factors PROPERTY_AGE (<=10:0, <=30:5, else 10) and FLOOD_ZONE (+15) incl. boundary values.",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_007\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-008",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "Tier/decision mapping at boundaries 39/40, 59/60, 79/80: LOW/MEDIUM/HIGH APPROVED, VERY_HIGH DECLINED (04 §1.3).",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_008\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-009",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "Premium in whole rupees: base_rate_bps*coverage*tier_bps*deductible_factor_bps/10^12 with half-up rounding; all 5 test vectors in 04 §1.5 (33/6000, 56/20250, 57/13125, 100/declined, 25/3504).",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_009\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-010",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "POST /internal/assessments -> 201 Assessment with factors in fixed order (incl. 0-point factors), input echo, premium_breakdown {base_rate_bps,tier_multiplier_bps,deductible_factor_bps}; stored at uw:assessment:{id} (TTL 7d) and in uw:assessments:recent (trimmed to 1000).",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_010\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-011",
+      "service": "underwriting",
+      "role": "SYSTEM",
+      "description": "DECLINED assessment: decision DECLINED, annual_premium_inr null, premium_breakdown null, still stored.",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_011\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-012",
+      "service": "underwriting",
+      "role": "ADMIN",
+      "description": "GET /underwriting/assessments: newest first, filters decision/risk_tier/product_type, pagination over the 1000 most recent, skips + ZREMs expired members; CLIENT -> 403.",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_012\"",
+      "passes": true
+    },
+    {
+      "id": "UWR-013",
+      "service": "underwriting",
+      "role": "ADMIN",
+      "description": "GET /underwriting/assessments/{id}: 200 Assessment, 404 NOT_FOUND when unknown or TTL-expired; CLIENT -> 403.",
+      "test_cmd": "cd services/underwriting && python -m pytest tests -q -k \"UWR_013\"",
+      "passes": true
+    },
+    {
+      "id": "POL-001",
+      "service": "policy",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 Health{service:'policy',checks:{postgres}}, 503 when Postgres is down.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_001\"",
+      "passes": true
+    },
+    {
+      "id": "POL-002",
+      "service": "policy",
+      "role": "SYSTEM",
+      "description": "Cross-cutting guard: X-Internal-Key required (401), uniform error shape incl. FastAPI/Pydantic validation errors -> 422 VALIDATION_ERROR with details, X-Request-Id echoed + forwarded to peers.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_002\"",
+      "passes": true
+    },
+    {
+      "id": "POL-003",
+      "service": "policy",
+      "role": "SYSTEM",
+      "description": "Idempotent bootstrap creates quotes/policies tables from 03 §2 with all CHECK constraints (decision/premium null rule, end_date = start_date + 364).",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_003\"",
+      "passes": true
+    },
+    {
+      "id": "POL-004",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "POST /quotes validation: full QuoteInput rules (04 §1.1) enforced locally before any Underwriting call -> 422 VALIDATION_ERROR with details.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_004\"",
+      "passes": true
+    },
+    {
+      "id": "POL-005",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "POST /quotes approved path: calls Underwriting (A), persists Quote (status QUOTED, expires_at = created_at + 24h, owner = X-User-Id), returns 201 Quote, emits QUOTE_CREATED.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_005\"",
+      "passes": true
+    },
+    {
+      "id": "POL-006",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "POST /quotes declined path: 201 Quote with status DECLINED, decision DECLINED, annual_premium_inr null.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_006\"",
+      "passes": true
+    },
+    {
+      "id": "POL-007",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "POST /quotes upstream handling: Underwriting 422 relayed unchanged; unreachable -> 502 UPSTREAM_UNAVAILABLE; timeout -> 504 UPSTREAM_TIMEOUT; nothing persisted.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_007\"",
+      "passes": true
+    },
+    {
+      "id": "POL-008",
+      "service": "policy",
+      "role": "ADMIN",
+      "description": "RBAC: ADMIN POST /quotes and POST /policies -> 403 FORBIDDEN (separation of duties, 04 §5).",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_008\"",
+      "passes": true
+    },
+    {
+      "id": "POL-009",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "GET /quotes and GET /quotes/{id}: CLIENT own / ADMIN all, filters status/product_type, derived EXPIRED, non-owner -> 404 NOT_FOUND.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_009\"",
+      "passes": true
+    },
+    {
+      "id": "POL-010",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "POST /policies happy path: lock quote, generate policy id, Billing creates invoice (B), insert policy PENDING_PAYMENT + quote CONVERTED in one txn, 201 Policy, emits POLICY_CREATED.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_010\"",
+      "passes": true
+    },
+    {
+      "id": "POL-011",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "POST /policies errors: 404 quote missing/not own, 409 QUOTE_ALREADY_USED (also under concurrent requests), 422 QUOTE_EXPIRED, 422 QUOTE_DECLINED.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_011\"",
+      "passes": true
+    },
+    {
+      "id": "POL-012",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "POST /policies FAIL-FAST: Billing failure -> 502/504 and nothing persisted (quote stays QUOTED, no policy row).",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_012\"",
+      "passes": true
+    },
+    {
+      "id": "POL-013",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "GET /policies: own/all, filters status (incl. derived ACTIVE/EXPIRED by end_date vs today UTC), product_type, owner_user_id (ADMIN only; forced to self for CLIENT), pagination.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_013\"",
+      "passes": true
+    },
+    {
+      "id": "POL-014",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "GET /policies/{id}: 200 Policy (policy_number = POL- + first 8 hex of id uppercased), 404 for non-owner CLIENT or unknown id.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_014\"",
+      "passes": true
+    },
+    {
+      "id": "POL-015",
+      "service": "policy",
+      "role": "ADMIN",
+      "description": "GET /policies/stats: PolicyStats {total, by_status, by_product, active_premium_total_inr}; CLIENT -> 403; route registered before /{id}.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_015\"",
+      "passes": true
+    },
+    {
+      "id": "POL-016",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "POST /policies/{id}/cancel: owner or ADMIN; PENDING_PAYMENT voids invoice via Billing first; ACTIVE cancels without Billing call; sets cancelled_at/cancel_reason; emits POLICY_CANCELLED + notification.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_016\"",
+      "passes": true
+    },
+    {
+      "id": "POL-017",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "Cancel errors: 409 INVALID_STATE_TRANSITION from CANCELLED/EXPIRED; 409 INVOICE_ALREADY_PAID relayed when pending policy's invoice is paid-but-unsynced; 404 for non-owner.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_017\"",
+      "passes": true
+    },
+    {
+      "id": "POL-018",
+      "service": "policy",
+      "role": "SYSTEM",
+      "description": "POST /internal/policies/{id}/activate: PENDING_PAYMENT->ACTIVE, start_date = UTC date(paid_at), end_date = start+364d; idempotent for same invoice_id (200, no event); 409 if CANCELLED; 422 on invoice_id mismatch; emits POLICY_ACTIVATED once.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_018\"",
+      "passes": true
+    },
+    {
+      "id": "POL-019",
+      "service": "policy",
+      "role": "SYSTEM",
+      "description": "GET /internal/policies/{id}/coverage: covered iff stored ACTIVE and start<=incident_date<=end; reasons POLICY_NOT_ACTIVE / INCIDENT_OUTSIDE_COVERAGE_PERIOD; expired policy still covers in-term incidents; 404 unknown; 422 bad date.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_019\"",
+      "passes": true
+    },
+    {
+      "id": "POL-020",
+      "service": "policy",
+      "role": "ADMIN",
+      "description": "Plan catalog (02 §2.1): POST/GET /plans and GET /plans/{id} with search (q, tag, product_type), RBAC (CLIENT sees ACTIVE only), validation 422s, 409 PLAN_NAME_TAKEN, pagination.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_020\"",
+      "passes": true
+    },
+    {
+      "id": "POL-021",
+      "service": "policy",
+      "role": "ADMIN",
+      "description": "PUT /plans/{id} updates a plan; archive/restore are idempotent and an archived plan is hidden from CLIENTs; events only on real changes.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_021\"",
+      "passes": true
+    },
+    {
+      "id": "POL-022",
+      "service": "policy",
+      "role": "CLIENT",
+      "description": "POST /plans/recommend (04 §7): pure scoring with integer indicative premium, budget/priorities/benefits points, ordering, max 5, best_plan_id; archived plans excluded.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_022\"",
+      "passes": true
+    },
+    {
+      "id": "POL-023",
+      "service": "policy",
+      "role": "SYSTEM",
+      "description": "Plan changes emit PLAN_CREATED/UPDATED/ARCHIVED/RESTORED to Notify (call G, best-effort); Notify failures never change the response.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_023\"",
+      "passes": true
+    },
+    {
+      "id": "POL-024",
+      "service": "policy",
+      "role": "ADMIN",
+      "description": "Dummy plan catalog seed (`python -m app.seed_plans`): 15 valid plans, 5 per product, idempotent, using the shared tag vocabulary.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_024\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-001",
+      "service": "billing",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 Health{service:'billing',checks:{postgres}}, 503 when Postgres is down.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_001\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-002",
+      "service": "billing",
+      "role": "SYSTEM",
+      "description": "Cross-cutting guard: X-Internal-Key required (401), uniform error shape for 404/422/500, X-Request-Id echoed + forwarded.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_002\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-003",
+      "service": "billing",
+      "role": "SYSTEM",
+      "description": "Idempotent bootstrap creates invoices/payments/payouts/ledger_entries from 03 §5; a trigger makes ledger_entries immutable (UPDATE/DELETE raise).",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_003\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-004",
+      "service": "billing",
+      "role": "SYSTEM",
+      "description": "POST /internal/invoices: 201 Invoice OPEN (due_date = created date + 14d, amount = premium); idempotent on policy_id (200, same invoice); 422 on amount < 1; emits INVOICE_CREATED.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_004\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-005",
+      "service": "billing",
+      "role": "SYSTEM",
+      "description": "POST /internal/invoices/void: OPEN->VOID (200); already VOID -> 200; PAID -> 409 INVOICE_ALREADY_PAID; none for policy -> 404.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_005\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-006",
+      "service": "billing",
+      "role": "CLIENT",
+      "description": "GET /billing/invoices and /{id}: CLIENT own / ADMIN all, filters status/policy_id, pagination, 404 for non-owner; invoice_number = INV- + 8 hex.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_006\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-007",
+      "service": "billing",
+      "role": "CLIENT",
+      "description": "POST /billing/invoices/{id}/pay success: one txn writes payment SUCCEEDED + invoice PAID + 2 ledger rows (DEBIT CASH / CREDIT PREMIUM_REVENUE); then Policy activate (C); policy_synced=true; 200 {invoice,payment}; emits PAYMENT_SUCCEEDED.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_007\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-008",
+      "service": "billing",
+      "role": "CLIENT",
+      "description": "Pay decline: token tok_declined -> 402 PAYMENT_DECLINED, FAILED payment (failure_code CARD_DECLINED, token_last4 only), invoice stays OPEN, no ledger rows, emits PAYMENT_FAILED + notification.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_008\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-009",
+      "service": "billing",
+      "role": "CLIENT",
+      "description": "Pay guards: bad token format -> 422; ADMIN -> 403; non-owner -> 404; VOID -> 409 INVOICE_NOT_PAYABLE; PAID+synced -> 409 INVOICE_ALREADY_PAID.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_009\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-010",
+      "service": "billing",
+      "role": "CLIENT",
+      "description": "Pay COMMIT-THEN-SYNC: Policy activation failure -> 502/504 with payment + ledger still committed (policy_synced=false); calling pay again retries activation only and returns 200 with the original payment.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_010\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-011",
+      "service": "billing",
+      "role": "CLIENT",
+      "description": "Pay concurrency: two simultaneous pays of one OPEN invoice produce exactly one SUCCEEDED payment and one ledger pair (row lock).",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_011\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-012",
+      "service": "billing",
+      "role": "SYSTEM",
+      "description": "POST /internal/payouts: 201 Payout PENDING; idempotent on claim_id (200, same payout); 422 on amount < 1; emits PAYOUT_CREATED.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_012\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-013",
+      "service": "billing",
+      "role": "CLIENT",
+      "description": "GET /billing/payouts and /{id}: CLIENT own / ADMIN all, filters status/claim_id, pagination, 404 for non-owner; payout_number = PAY- + 8 hex.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_013\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-014",
+      "service": "billing",
+      "role": "ADMIN",
+      "description": "POST /billing/payouts/{id}/disburse success: one txn payout PAID + 2 ledger rows (DEBIT CLAIMS_EXPENSE / CREDIT CASH); then Claims mark-paid (F); claim_synced=true; 200 Payout; emits PAYOUT_DISBURSED.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_014\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-015",
+      "service": "billing",
+      "role": "ADMIN",
+      "description": "Disburse errors: 404 unknown; 409 PAYOUT_ALREADY_DISBURSED (PAID+synced); CLIENT -> 403; Claims failure -> 502/504 with commit kept and a retry that only re-syncs.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_015\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-016",
+      "service": "billing",
+      "role": "ADMIN",
+      "description": "GET /billing/ledger: filters account/ref_type/ref_id, seq desc, pagination; CLIENT -> 403.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_016\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-017",
+      "service": "billing",
+      "role": "ADMIN",
+      "description": "GET /billing/summary: premiums_collected, claims_paid, pending_payouts, open_invoices, net_position = collected - paid (04 §4); CLIENT -> 403.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_017\"",
+      "passes": true
+    },
+    {
+      "id": "BIL-018",
+      "service": "billing",
+      "role": "SYSTEM",
+      "description": "Ledger invariant (property test): for every txn_id exactly one DEBIT and one CREDIT of equal amount; sum(DEBIT) == sum(CREDIT) overall after mixed pay/disburse sequences.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_018\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-001",
+      "service": "claims",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 Health{service:'claims',checks:{mongo}}, 503 when Mongo is down.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-001\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-002",
+      "service": "claims",
+      "role": "SYSTEM",
+      "description": "Cross-cutting guard: X-Internal-Key required (401), uniform error shape for 404/422/500 (Express defaults overridden, zod errors -> VALIDATION_ERROR), X-Request-Id echoed + forwarded.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-002\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-003",
+      "service": "claims",
+      "role": "SYSTEM",
+      "description": "Idempotent bootstrap creates indexes from 03 §4; _id is the UUID string, exposed as id.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-003\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-004",
+      "service": "claims",
+      "role": "CLIENT",
+      "description": "POST /claims validation: policy_id UUID, claim_type enum, incident_date YYYY-MM-DD not in the future (UTC), description 10..2000, claimed_amount_inr integer >= 1, unknown fields -> 422 VALIDATION_ERROR.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-004\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-005",
+      "service": "claims",
+      "role": "CLIENT",
+      "description": "POST /claims success: coverage check (D), owner match, stores policy_snapshot, status SUBMITTED, status_history[0], 201 Claim (claim_number = CLM- + 8 hex), emits CLAIM_SUBMITTED + notification.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-005\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-006",
+      "service": "claims",
+      "role": "CLIENT",
+      "description": "POST /claims business errors: 404 policy missing or not owned; 422 POLICY_NOT_ACTIVE; 422 INCIDENT_OUTSIDE_COVERAGE_PERIOD; 422 CLAIM_EXCEEDS_COVERAGE (check order per 02 §4).",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-006\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-007",
+      "service": "claims",
+      "role": "CLIENT",
+      "description": "POST /claims RBAC + FAIL-FAST: ADMIN -> 403; Policy unreachable/timeout -> 502/504 and nothing persisted.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-007\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-008",
+      "service": "claims",
+      "role": "CLIENT",
+      "description": "GET /claims and /{id}: CLIENT own / ADMIN all, filters status/policy_id/owner_user_id(ADMIN), pagination, 404 for non-owner.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-008\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-009",
+      "service": "claims",
+      "role": "ADMIN",
+      "description": "GET /claims/stats: ClaimStats {total, by_status, total_claimed_inr, total_approved_inr, total_paid_inr}; CLIENT -> 403; registered before /{id}.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-009\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-010",
+      "service": "claims",
+      "role": "ADMIN",
+      "description": "POST /claims/{id}/review: SUBMITTED->UNDER_REVIEW (reviewer_user_id, history entry, CLAIM_UNDER_REVIEW); other states -> 409 INVALID_STATE_TRANSITION; CLIENT -> 403.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-010\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-011",
+      "service": "claims",
+      "role": "ADMIN",
+      "description": "Pure max_payable_inr = max(0, min(claimed, coverage) - deductible) (04 §3.2) with unit tests incl. zero and over-coverage cases.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-011\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-012",
+      "service": "claims",
+      "role": "ADMIN",
+      "description": "POST /claims/{id}/approve success: Billing payout created first (E), then compare-and-set UNDER_REVIEW->APPROVED storing approved_amount_inr and payout_id; emits CLAIM_APPROVED + notification.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-012\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-013",
+      "service": "claims",
+      "role": "ADMIN",
+      "description": "Approve errors: 409 INVALID_STATE_TRANSITION; 422 APPROVED_AMOUNT_EXCEEDS_LIMIT (0 or > max_payable); Billing failure -> 502/504 and claim stays UNDER_REVIEW.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-013\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-014",
+      "service": "claims",
+      "role": "ADMIN",
+      "description": "POST /claims/{id}/reject: reason 10..500; UNDER_REVIEW->REJECTED (terminal) with rejection_reason; emits CLAIM_REJECTED + notification; 409 otherwise.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-014\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-015",
+      "service": "claims",
+      "role": "ADMIN",
+      "description": "State machine exhaustive test: every (from,to) pair not in 04 §3.1 is rejected with 409 INVALID_STATE_TRANSITION; REJECTED and PAID are terminal.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-015\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-016",
+      "service": "claims",
+      "role": "SYSTEM",
+      "description": "POST /internal/claims/{id}/mark-paid: APPROVED->PAID; idempotent for same payout_id (200, no event); 409 if not APPROVED/PAID; 422 payout_id mismatch; emits CLAIM_PAID once; transitions are compare-and-set (two parallel approvals -> exactly one wins).",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-016\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-017",
+      "service": "claims",
+      "role": "CLIENT",
+      "description": "POST /claims stores submission_id and asks Rag for an assessment with max_payable_inr from the payable formula; a Rag failure never blocks the claim (still 201).",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-017\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-018",
+      "service": "claims",
+      "role": "ADMIN",
+      "description": "POST /claims/{id}/assessment re-runs the assessment (202); CLIENT 403, unknown claim 404, Rag failure 502.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-018\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-001",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 Health{service:'gateway',checks:{}} with no auth; config loads from env (JWT_SECRET, INTERNAL_API_KEY, service URLs) and fails fast when missing.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-001\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-002",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Seed user directory loads SEED_USERS_FILE (4 users from 03 §1, bcrypt hashes); in-memory only, no writes.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-002\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-003",
+      "service": "gateway",
+      "role": "CLIENT",
+      "description": "POST /api/v1/auth/login success: 200 AuthToken, HS256 JWT {sub,role,email,iat,exp}, expires_in 3600, user without password data.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-003\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-004",
+      "service": "gateway",
+      "role": "CLIENT",
+      "description": "Login failures: unknown email and wrong password both -> 401 INVALID_CREDENTIALS with identical message; bad body -> 422 VALIDATION_ERROR.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-004\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-005",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Login emits AUTH_LOGIN_SUCCEEDED / AUTH_LOGIN_FAILED (actor ANONYMOUS, data.email only) to Notify best-effort: Notify down or slow (2s) never changes the login response.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-005\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-006",
+      "service": "gateway",
+      "role": "CLIENT",
+      "description": "GET /api/v1/auth/me returns the authenticated User (CLIENT and ADMIN).",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-006\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-007",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "JWT verification: missing, malformed, tampered, expired and alg=none tokens -> 401 UNAUTHENTICATED on every route except POST /auth/login and GET /health.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-007\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-008",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Header hygiene: inbound X-User-Id/X-User-Role/X-Internal-Key are stripped and replaced with verified values; X-Request-Id generated if absent, propagated downstream and echoed.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-008\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-009",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Any path containing /internal -> 404 NOT_FOUND before auth, for every method.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-009\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-010",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Proxy routing table: /quotes,/policies->8001, /claims->8002, /underwriting->8003, /billing->8004, /notifications,/audit->8005; /api/v1 stripped; body and downstream status/body relayed untouched.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-010\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-011",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Role guard is table-driven from the 04 §5 RBAC matrix: every route x {CLIENT, ADMIN} returns 403 FORBIDDEN where disallowed.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-011\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-012",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Upstream failures: connection refused/5xx -> 502 UPSTREAM_UNAVAILABLE, no response within 10s -> 504 UPSTREAM_TIMEOUT; unknown path -> 404 NOT_FOUND in uniform error shape.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-012\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-013",
+      "service": "gateway",
+      "role": "ADMIN",
+      "description": "GET /api/v1/system/health aggregates all six /health (2s each): SystemHealth with UP/DEGRADED, per-service latency_ms; CLIENT -> 403.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-013\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-014",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "CORS allows only origin http://localhost:5173 (incl. preflight for Authorization header); other origins get no CORS headers.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-014\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-015",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Gateway proxies /api/v1/rag/* to the rag service (/rag/query CLIENT+ADMIN, /rag/documents ADMIN only), injects identity headers, strips spoofed ones, 502 when rag is down; /system/health keeps its six services.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-015\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-016",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Gateway proxies /api/v1/plans* to Policy (PUT supported and allowed by CORS; /plans/recommend not shadowed by {id}); writes are ADMIN only.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-016\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-017",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Gateway proxies /api/v1/profile* to the profile service: own details CLIENT only (ADMIN 403), customer lookup ADMIN only, 502 when profile is down.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-017\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-018",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Gateway routes for claim documents and assessments: role matrix, binary PUT body and file download pass through intact, /internal stays 404.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-018\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-019",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Gateway proxies /security/*: ADMIN only (CLIENT 403, anonymous 401), query and bodies intact, /internal stays 404, Security down gives 502.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-019\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-020",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Ban check (call M): a banned CLIENT gets 403 FORBIDDEN on the four AI routes; an active CLIENT and every ADMIN pass; other routes are never checked; an unreachable, slow or 5xx Security fails open.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-020\"",
+      "passes": true
+    },
+    {
+      "id": "FE-001",
+      "service": "frontend",
+      "role": "SYSTEM",
+      "description": "Typed API client (gateway only): attaches Bearer token, parses ApiError, clears token + redirects to /login on 401; money formatter Intl en-IN INR (maximumFractionDigits 0); display numbers shown instead of UUIDs.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-001\"",
+      "passes": true
+    },
+    {
+      "id": "FE-002",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/login: form validation, shows error.message on INVALID_CREDENTIALS, stores token, redirects CLIENT -> /client and ADMIN -> /admin.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-002\"",
+      "passes": true
+    },
+    {
+      "id": "FE-003",
+      "service": "frontend",
+      "role": "SYSTEM",
+      "description": "Route guards (UX only): unauthenticated -> /login; wrong-role route -> user's own home.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-003\"",
+      "passes": true
+    },
+    {
+      "id": "FE-004",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client dashboard: policy, open-invoice, claim counts and recent notifications from the API.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-004\"",
+      "passes": true
+    },
+    {
+      "id": "FE-005",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/quotes/new: product selector switches risk-attribute fields (AUTO/HEALTH/HOME), client-side rules from 04 §1.1, per-field server `details` shown on 422.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-005\"",
+      "passes": true
+    },
+    {
+      "id": "FE-006",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/quotes/:id: shows risk score/tier + premium in INR (or decline notice), expiry countdown, Buy button disabled when DECLINED/EXPIRED/CONVERTED.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-006\"",
+      "passes": true
+    },
+    {
+      "id": "FE-007",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/policies and /:id: list, status badges, coverage dates, cancel with confirmation (reason optional).",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-007\"",
+      "passes": true
+    },
+    {
+      "id": "FE-008",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/billing invoices: list + pay form (card token), shows PAYMENT_DECLINED message, refreshes policy status after success, handles 502 retry message.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-008\"",
+      "passes": true
+    },
+    {
+      "id": "FE-009",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/billing payouts: lists the client's payouts with status PENDING/PAID.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-009\"",
+      "passes": true
+    },
+    {
+      "id": "FE-010",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/claims/new: select ACTIVE policy, claim_type, incident date (not future), description, amount; shows POLICY_NOT_ACTIVE / OUTSIDE_COVERAGE / EXCEEDS_COVERAGE errors.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-010\"",
+      "passes": true
+    },
+    {
+      "id": "FE-011",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/claims and /:id: list with status filter; detail shows status_history timeline, approved amount, rejection reason, payout state.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-011\"",
+      "passes": true
+    },
+    {
+      "id": "FE-012",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/notifications: list, unread badge in header, mark-read and read-all.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-012\"",
+      "passes": true
+    },
+    {
+      "id": "FE-013",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin dashboard: policy stats, claim stats, billing summary and system-health status per service.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-013\"",
+      "passes": true
+    },
+    {
+      "id": "FE-014",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/policies: all policies with filters (status, product, owner).",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-014\"",
+      "passes": true
+    },
+    {
+      "id": "FE-015",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/claims: queue filtered by status (default SUBMITTED/UNDER_REVIEW) with pagination.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-015\"",
+      "passes": true
+    },
+    {
+      "id": "FE-016",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/claims/:id: Review / Approve (amount capped by max_payable hint) / Reject (reason >= 10 chars) buttons shown only for valid transitions; shows 409/422 messages.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-016\"",
+      "passes": true
+    },
+    {
+      "id": "FE-017",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/billing: tabs for invoices, payouts (Disburse action), ledger and summary.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-017\"",
+      "passes": true
+    },
+    {
+      "id": "FE-018",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/underwriting: assessments list with score factors breakdown and premium breakdown.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-018\"",
+      "passes": true
+    },
+    {
+      "id": "FE-019",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/audit: audit-event table with filters (event_type, entity, actor, date range) and detail view.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-019\"",
+      "passes": true
+    },
+    {
+      "id": "FE-020",
+      "service": "frontend",
+      "role": "SYSTEM",
+      "description": "Frontend quality: `npm run typecheck`, `npm run lint` and `npm run build` all succeed.",
+      "test_cmd": "cd frontend && npm run typecheck && npm run lint && npm run build",
+      "passes": true
+    },
+    {
+      "id": "FE-021",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/assistant (and /admin/assistant): ask a question, see the grounded answer with its citations and confidence; an escalated question shows an escalation notice instead of an answer; optional plan filter; server errors shown.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-021\"",
+      "passes": true
+    },
+    {
+      "id": "FE-022",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/knowledge: list knowledge documents (type/plan filters, paging) and add a document or a new version through a validated form; server 422 details shown on the fields.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-022\"",
+      "passes": true
+    },
+    {
+      "id": "FE-023",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/plans Browse: search box (q), product filter, tag chips, plan cards with coverage range, indicative rate, benefits and tags, Get-a-quote link, paging.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-023\"",
+      "passes": true
+    },
+    {
+      "id": "FE-024",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/plans Find my plan: requirements form (product, coverage, optional budget, priorities), ranked recommendations with a best-match highlight, indicative premium, budget fit, matched tags, prefilled quote link, validation and empty result.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-024\"",
+      "passes": true
+    },
+    {
+      "id": "FE-025",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/plans: list with filters, create and edit plan form (benefits/exclusions/tags, client + server validation incl. 409 name taken), archive and restore.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-025\"",
+      "passes": true
+    },
+    {
+      "id": "FE-026",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "Ask bars in the client header (every page) and on the dashboard answer IN PLACE (a panel under the header bar, a card under the dashboard bar) without navigating: Esc / outside click closes, recent questions, '/' shortcut, copy, thinking state, errors; personal details are removed in the browser and the notice shown; the Assistant page shares the history.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-026\"",
+      "passes": true
+    },
+    {
+      "id": "FE-027",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/profile: add details (validated), masked view, reveal full values, edit (prefilled), search within my details, privacy notice.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-027\"",
+      "passes": true
+    },
+    {
+      "id": "FE-028",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/customers: masked customer lookup by exactly one of email / phone / PAN; no-result state; never shows full values.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-028\"",
+      "passes": true
+    },
+    {
+      "id": "FE-029",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "Product look and feel: branded sign-in, dashboard hero with the product voice, quick actions, product cards (Auto/Health/Home) linking to the plans page on that product, clickable stats, why-Insure strip, footer, mobile menu.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-029\"",
+      "passes": true
+    },
+    {
+      "id": "FE-030",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "Plans: search as you type, and compare up to 3 plans side by side (common-cover price, lowest marked) from Browse and Find-my-plan.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-030\"",
+      "passes": true
+    },
+    {
+      "id": "FE-031",
+      "service": "frontend",
+      "role": "SYSTEM",
+      "description": "Public landing page at `/`: hero, product tiles with real cover ranges, how it works, why Insure, privacy, FAQ accordion, CTAs to /login, dark footer; no API calls; signed-in users are redirected home; no invented statistics.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-031\"",
+      "passes": true
+    },
+    {
+      "id": "FE-032",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "Journey visuals: stepped quote form with coverage slider, presets and deductible chips, premium hero with risk gauge and 24h ring, policy card with days-left ring, claim tracker timeline.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-032\"",
+      "passes": true
+    },
+    {
+      "id": "FE-033",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "Admin dashboard charts (claims by status, policies by product/status, money on one axis) with legends, tooltips, table views, empty states and an explicit net-position label, using a validated palette.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-033\"",
+      "passes": true
+    },
+    {
+      "id": "FE-034",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "File a claim is a 3-step wizard: details, the documents the policy requires (per-document result, replace), review and submit; no verdict is shown to the client.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-034\"",
+      "passes": true
+    },
+    {
+      "id": "FE-035",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "Claim page lists the submitted documents and their check results, read-only.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-035\"",
+      "passes": true
+    },
+    {
+      "id": "FE-036",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "Admin claim page shows the assessment as a recommendation only (verdict, cited clauses, document findings with file preview, warnings, max payable) and can run it again; the decision stays with the admin.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-036\"",
+      "passes": true
+    },
+    {
+      "id": "FE-037",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/security lists prompt-injection incidents (source, patterns, snippet, status; filter) and the people behind them (id, standing, open incidents), dismiss an incident, open a person; the admin navigation has Security.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-037\"",
+      "passes": true
+    },
+    {
+      "id": "FE-038",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/security/users/:userId shows standing, incidents and the ban / unban history; Ban needs a reason of at least 10 characters, Unban takes an optional reason; both refresh the page; a CLIENT cannot reach it.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-038\"",
+      "passes": true
+    },
+    {
+      "id": "FE-039",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "The assessment card words the INJECTION_SUSPECTED warning, the assistant shows the refusal for a flagged question, and a banned client sees the gateway's 403 message on the AI routes.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-039\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-001",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 Health{service:'rag',checks:{store}} when the SQLite store answers, 503 with status DOWN when not (02 §0.1, 03 §7).",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_001\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-002",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Every route except /health needs X-Internal-Key (401 UNAUTHENTICATED) and a valid X-User-Id/X-User-Role identity; uniform error body; X-Request-Id echoed; malformed JSON -> 400.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_002\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-003",
+      "service": "rag",
+      "role": "ADMIN",
+      "description": "POST /rag/documents (201 RagDocument; 422 for unknown fields, OWNER/owner_user_id rule, bad date, short content) and GET /rag/documents (paged, filters); CLIENT gets 403 (02 §8).",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_003\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-004",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Clause-aware chunker (04 §6.1): chunks never cross headings, lists stay whole, <=250 words, heading path leads the text; every chunk carries all scope tags plus dense vector and lexical tokens.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_004\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-005",
+      "service": "rag",
+      "role": "ADMIN",
+      "description": "Document versions (04 §6.2): a new version must exceed the stored ones (422 on `version`); only the newest in-force version is searchable; a future effective_date is hidden.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_005\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-006",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Scope resolver (04 §6.2): CLIENT sees PUBLIC + own OWNER documents only (never ADMIN ones), ADMIN sees all, optional plan narrowing; applied before retrieval.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_006\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-007",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Hybrid retrieval (04 §6.3): dense top-20 + BM25 top-20 over allowed chunks, RRF fusion, rerank, best 5 only; deterministic.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_007\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-008",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "POST /rag/query returns RagAnswer ANSWERED: answer grounded in retrieved chunks, >=1 citation {chunk_id,doc_id,title,version,section}, confidence >= threshold, generator 'extractive' by default (02 §8).",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_008\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-009",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "Confidence & abstention gate (04 §6.4): no allowed chunk -> ESCALATED NO_ALLOWED_CONTEXT; best score below the threshold -> ESCALATED LOW_CONFIDENCE; answer null and the generator is never called.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_009\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-010",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Citation verifier (04 §6.6): citations outside the top-5 are dropped; none left (or empty answer) -> ESCALATED CITATION_UNVERIFIED.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_010\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-011",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Foundry generator (04 §6.5): Chat Completions on the configured deployment (api-key header, strict-JSON reply, fenced JSON accepted), 5xx -> 502, timeout -> 504, unparseable reply -> verifier escalates; the extractive generator is used when Foundry is not configured.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_011\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-012",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Every query emits exactly one RAG_QUERY_ANSWERED / RAG_QUERY_ESCALATED event to Notify (call H, best-effort: Notify down or 5xx never changes the response); escalation also notifies the asker.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_012\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-013",
+      "service": "rag",
+      "role": "ADMIN",
+      "description": "Azure Blob Storage (03 §7, 04 §6.1): inline content is stored as documents/{doc_id}/v{n}.md, a file already in the container (PDF / Markdown / text) can be ingested by blob_name, missing, unsafe or unreadable names -> 422 on blob_name, storage down -> 502; a local folder is used when Azure is not configured.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_013\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-014",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Foundry embeddings (04 §6.1 step 3): the embedding deployment embeds chunks at ingest (batched) and the question at query time, failures -> 502/504 with nothing stored, hashing fallback when not configured, chunks from another model stay searchable, `python -m app.reindex` re-embeds everything.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_014\"",
+      "passes": true
+    },
+    {
+      "id": "PRF-001",
+      "service": "profile",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 {checks:{store}} / 503 DOWN; the service refuses to start without a valid PII_ENCRYPTION_KEY (02 §9).",
+      "test_cmd": "cd services/profile && python -m pytest tests -q -k \"PRF_001\"",
+      "passes": true
+    },
+    {
+      "id": "PRF-002",
+      "service": "profile",
+      "role": "SYSTEM",
+      "description": "Every route except /health needs X-Internal-Key and a valid user identity; uniform errors; X-Request-Id echoed; malformed JSON -> 400.",
+      "test_cmd": "cd services/profile && python -m pytest tests -q -k \"PRF_002\"",
+      "passes": true
+    },
+    {
+      "id": "PRF-003",
+      "service": "profile",
+      "role": "CLIENT",
+      "description": "PUT /profile (201 then 200) and GET /profile return MASKED values per 04 §8; full validation (12-digit Aadhaar rejected without echo); users are isolated; ADMIN 403.",
+      "test_cmd": "cd services/profile && python -m pytest tests -q -k \"PRF_003\"",
+      "passes": true
+    },
+    {
+      "id": "PRF-004",
+      "service": "profile",
+      "role": "SYSTEM",
+      "description": "PII is encrypted at rest: no plaintext PII anywhere in the SQLite file, Fernet token decrypts only with the right key, blind indexes are not plaintext.",
+      "test_cmd": "cd services/profile && python -m pytest tests -q -k \"PRF_004\"",
+      "passes": true
+    },
+    {
+      "id": "PRF-005",
+      "service": "profile",
+      "role": "CLIENT",
+      "description": "POST /profile/reveal returns only the requested fields in plaintext to the owner and emits PROFILE_REVEALED with field names only.",
+      "test_cmd": "cd services/profile && python -m pytest tests -q -k \"PRF_005\"",
+      "passes": true
+    },
+    {
+      "id": "PRF-006",
+      "service": "profile",
+      "role": "CLIENT",
+      "description": "GET /profile/search finds the client's own details by value or label (case-insensitive), returns masked values; unset fields never match.",
+      "test_cmd": "cd services/profile && python -m pytest tests -q -k \"PRF_006\"",
+      "passes": true
+    },
+    {
+      "id": "PRF-007",
+      "service": "profile",
+      "role": "ADMIN",
+      "description": "GET /profile/customers: exact lookup by exactly one of email/phone/PAN via blind indexes with normalization, masked results only; CLIENT 403; emits PROFILE_LOOKUP.",
+      "test_cmd": "cd services/profile && python -m pytest tests -q -k \"PRF_007\"",
+      "passes": true
+    },
+    {
+      "id": "PRF-008",
+      "service": "profile",
+      "role": "SYSTEM",
+      "description": "No PII in logs, events, notifications or error bodies; all four PROFILE_* event shapes; Notify down/5xx never changes a response.",
+      "test_cmd": "cd services/profile && python -m pytest tests -q -k \"PRF_008\"",
+      "passes": true
+    },
+    {
+      "id": "SEC-001",
+      "service": "security",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 {checks:{store}} / 503 DOWN; every other route needs X-Internal-Key; errors use the standard shape (02 section 10).",
+      "test_cmd": "cd services/security && python -m pytest tests -q -k \"SEC_001\"",
+      "passes": true
+    },
+    {
+      "id": "SEC-002",
+      "service": "security",
+      "role": "SYSTEM",
+      "description": "POST /internal/incidents records an incident and the user's standing; validates patterns (1..7, unique) and snippet (<= 200); a repeat for CLAIM_DESCRIPTION / CLAIM_DOCUMENT returns the stored one with 200 and emits nothing; SECURITY_INCIDENT_RECORDED goes to Notify.",
+      "test_cmd": "cd services/security && python -m pytest tests -q -k \"SEC_002\"",
+      "passes": true
+    },
+    {
+      "id": "SEC-003",
+      "service": "security",
+      "role": "SYSTEM",
+      "description": "GET /internal/users/{id}/standing: ACTIVE for an unknown user, BANNED after a ban, ACTIVE again after an unban; a non-UUID is 422.",
+      "test_cmd": "cd services/security && python -m pytest tests -q -k \"SEC_003\"",
+      "passes": true
+    },
+    {
+      "id": "SEC-004",
+      "service": "security",
+      "role": "ADMIN",
+      "description": "GET /security/incidents (filters status, user_id, source; newest first; pagination) and POST /security/incidents/{id}/dismiss (idempotent, records the reviewer, 404 unknown); a CLIENT gets 403.",
+      "test_cmd": "cd services/security && python -m pytest tests -q -k \"SEC_004\"",
+      "passes": true
+    },
+    {
+      "id": "SEC-005",
+      "service": "security",
+      "role": "ADMIN",
+      "description": "GET /security/users ranks people by open incidents then latest incident (status filter); GET /security/users/{user_id} returns the standing and the actions; 404 for a user with no incident; counts are computed.",
+      "test_cmd": "cd services/security && python -m pytest tests -q -k \"SEC_005\"",
+      "passes": true
+    },
+    {
+      "id": "SEC-006",
+      "service": "security",
+      "role": "ADMIN",
+      "description": "Ban and unban: reason rules (ban 10..300 characters, unban optional), 404 without an incident, 409 INVALID_STATE_TRANSITION when already banned / not banned, history appended, USER_BANNED / USER_UNBANNED events with a notification to the user and no reason text; nothing is ever banned automatically.",
+      "test_cmd": "cd services/security && python -m pytest tests -q -k \"SEC_006\"",
+      "passes": true
+    },
+    {
+      "id": "SEC-007",
+      "service": "security",
+      "role": "SYSTEM",
+      "description": "Privacy: snippet and reasons are returned only on ADMIN routes and are never logged or placed in events, notifications or error bodies.",
+      "test_cmd": "cd services/security && python -m pytest tests -q -k \"SEC_007\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-015",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "PII redaction (04 §6.8): EMAIL/CARD/AADHAAR/PAN/PHONE are removed from the question before embedding, Foundry, the audit event and the response; `pii_removed` lists the kinds.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_015\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-016",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "Process questions (quotes, payments, claims, privacy) are answered from the seeded how-it-works documents with citations.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_016\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-017",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Claim wording resolver: the wording version in force on the policy START date governs (not the incident date, not today); only the product's POLICY_CLAUSE documents.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_017\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-018",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Required-documents checklist is parsed from the governing wording (All claims + claim-type items, de-duplicated, cached per wording version); no list is ever invented (NO_REQUIREMENTS / NO_WORDING); the model fallback keeps only quoted items.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_018\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-019",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "POST /rag/claim-submissions: Policy coverage lookup (call J), 404 for a policy that is not the caller's, 422 POLICY_NOT_ACTIVE / INCIDENT_OUTSIDE_COVERAGE_PERIOD, 502 when Policy is down, ADMIN 403.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_019\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-020",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "PUT claim document (PDF): stored in the claim-documents blob folder, analysed, replaceable, submission becomes complete; owner and ADMIN can open the file, another client gets 404.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_020\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-021",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "Claim document upload validation order: empty, too large, type detected from the bytes (not the header), missing filename, unknown requirement 404, used submission 409.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_021\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-022",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "Images are read through the Foundry vision call (image_url) and without Foundry become NEEDS_ATTENTION; a model failure never fails the upload.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_022\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-023",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "finalize_assessment guards: unverified clauses dropped, document problems downgrade ELIGIBLE and are never grounds of ineligibility, amount support is a warning only, no model / no wording go to the officer.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_023\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-024",
+      "service": "rag",
+      "role": "ADMIN",
+      "description": "Internal claim assessment lifecycle: 202 then READY or FAILED in the background, idempotent re-run, SUBMISSION_MISMATCH, CLAIM_ASSESSED audit event, ADMIN-only read (CLIENT 403), key required.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_024\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-025",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Claim documents privacy: identifiers are redacted before the model and before storage, and document text never reaches logs or events.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_025\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-026",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Sample wordings carry a Documents required section for AUTO, HEALTH and HOME; python -m app.seed --refresh replaces changed seeded versions only.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_026\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-027",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Injection screen: seven fixed rules (IGNORE_INSTRUCTIONS ... JAILBREAK_PHRASE) over normalised text, a snippet of at most 200 characters, neutralise() defuses prompt tags, innocent text is not flagged.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_027\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-028",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "POST /rag/query: a CLIENT question that trips the screen is a 422 VALIDATION_ERROR on question with no model call, no embedding call and no RAG_QUERY event, and an incident is reported (call L); an ADMIN's question is not screened.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_028\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-029",
+      "service": "rag",
+      "role": "CLIENT",
+      "description": "Claim documents: a PDF whose text trips the screen is NEEDS_ATTENTION with the fixed issue and no model call, an image whose transcript trips it gets the same outcome, the stored excerpt is empty and an incident is reported (CLAIM_DOCUMENT).",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_029\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-030",
+      "service": "rag",
+      "role": "ADMIN",
+      "description": "Claim assessment: a description that trips the screen makes the assessment NEEDS_REVIEW with warning INJECTION_SUSPECTED and no model call; customer text goes into prompts through neutralise; an incident is reported (CLAIM_DESCRIPTION).",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_030\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-031",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "Incident reports (call L) are best-effort: Security down or slow never changes a response; the report carries a redacted snippet, never the original text, and screened text never reaches logs or events.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_031\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-001",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "All six services report /health UP on ports 8000-8005 with the exact Health shape and dependency checks.",
+      "test_cmd": "python harness/verify_local.py --only \"health.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-002",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "Security contract: X-Internal-Key enforced on all 5 downstream services, gateway blocks /internal, ignores spoofed X-User-* headers, rejects bad JWTs, CORS limited to :5173, uniform 404.",
+      "test_cmd": "python harness/verify_local.py --only \"contract.security.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-003",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "Gateway contract: login/me/system-health shapes, JWT claims, identical credential-failure messages.",
+      "test_cmd": "python harness/verify_local.py --only \"contract.gateway.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-004",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "Underwriting contract: all 5 vectors in 04 §1.5 (INR), factor order, validation 422s, admin-only reads.",
+      "test_cmd": "python harness/verify_local.py --only \"contract.underwriting.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-005",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "Policy contract: quote validation/RBAC/declined, purchase rules (404/409/422), cancel voids invoice, stats, internal coverage + activate guards.",
+      "test_cmd": "python harness/verify_local.py --only \"contract.policy.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-006",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "Billing contract: pay rules (402/422/403/404/409), invoice idempotency, admin ledger + summary shapes.",
+      "test_cmd": "python harness/verify_local.py --only \"contract.billing.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-007",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "Claims contract: submit rules (422 codes, 403, 404), transition 409s, approve limit 422, stats RBAC.",
+      "test_cmd": "python harness/verify_local.py --only \"contract.claims.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-008",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "Notify contract: event round-trip, notification scoping per user, mark-read, audit admin-only and append-only.",
+      "test_cmd": "python harness/verify_local.py --only \"contract.notify.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-009",
+      "service": "e2e",
+      "role": "CLIENT",
+      "description": "CLIENT journey: login (seeded user; no signup in this design) -> quote -> buy policy -> pay invoice -> policy ACTIVE -> file claim -> notifications.",
+      "test_cmd": "python harness/verify_local.py --only \"journey.client.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-010",
+      "service": "e2e",
+      "role": "ADMIN",
+      "description": "ADMIN journey: login -> inspect risk assessment -> review -> approve claim -> disburse payout -> claim PAID -> ledger entries -> audit log trail.",
+      "test_cmd": "python harness/verify_local.py --only \"journey.admin.*\"",
+      "passes": true
+    },
+    {
+      "id": "E2E-011",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "Full verify_local.py run (health + contract + both journeys) exits 0 against a fresh infra.",
+      "test_cmd": "python harness/verify_local.py",
+      "passes": true
+    },
+    {
+      "id": "E2E-012",
+      "service": "e2e",
+      "role": "SYSTEM",
+      "description": "Quality gate for every service, the frontend and the harness itself exits 0 with --strict (no unbuilt service is skipped): lint + unit tests + isolation + feature-file checks.",
+      "test_cmd": "bash harness/quality_gate.sh all --strict",
+      "passes": true
+    }
+  ]
+}

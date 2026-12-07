@@ -1,0 +1,433 @@
+<title>Insure Architecture Map</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: a poster. Header bar, then three columns (people + security | request path + services + data | quality + roadmap),
+   then a full-width RAG pipeline band and a benefits strip. Status is encoded as pills: EXISTING green, NEW amber, FUTURE grey dashed. */
+:root {
+  --bg: #e9eff2;
+  --surface: #ffffff;
+  --surface-2: #f4f7f9;
+  --ink: #11202b;
+  --muted: #52646f;
+  --line: #c6d3db;
+  --head-bg: #0c2c35;
+  --head-fg: #f2f8fa;
+  --head-sub: #a9c5cd;
+  --c-users: #1d4ed8;
+  --c-sec: #b42318;
+  --c-edge: #0f766e;
+  --c-svc: #1e40af;
+  --c-data: #0e7490;
+  --c-rag: #b45309;
+  --c-ops: #3f4f5b;
+  --c-road: #5b6b76;
+  --ok: #166534;   --ok-bg: #dcf5e4;
+  --new: #92400e;  --new-bg: #fde9bd;
+  --fut: #4b5a65;  --fut-bg: #e4eaee;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0b1419; --surface: #14222a; --surface-2: #1a2b34; --ink: #e6eef2; --muted: #9bb0bb; --line: #2f4552;
+    --head-bg: #0f353f; --head-fg: #f2f8fa; --head-sub: #a9c5cd;
+    --c-users: #7ba5ff; --c-sec: #ff8f85; --c-edge: #4fd1c1; --c-svc: #8fb0ff; --c-data: #5ccbe3; --c-rag: #f5ae5c; --c-ops: #a8bac5; --c-road: #9db0bc;
+    --ok: #86e0a3; --ok-bg: #12351f; --new: #f8c375; --new-bg: #40290a; --fut: #a9bac4; --fut-bg: #22343e;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0b1419; --surface: #14222a; --surface-2: #1a2b34; --ink: #e6eef2; --muted: #9bb0bb; --line: #2f4552;
+  --head-bg: #0f353f; --head-fg: #f2f8fa; --head-sub: #a9c5cd;
+  --c-users: #7ba5ff; --c-sec: #ff8f85; --c-edge: #4fd1c1; --c-svc: #8fb0ff; --c-data: #5ccbe3; --c-rag: #f5ae5c; --c-ops: #a8bac5; --c-road: #9db0bc;
+  --ok: #86e0a3; --ok-bg: #12351f; --new: #f8c375; --new-bg: #40290a; --fut: #a9bac4; --fut-bg: #22343e;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 13.5px; line-height: 1.45; }
+h1, h2, h3, p, ul { margin: 0; }
+ul { padding: 0; list-style: none; }
+code, .mono { font-family: var(--mono); font-size: 12px; }
+
+.page { max-width: 1480px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px;
+  padding-block: 16px 40px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+
+/* header */
+.top { background: var(--head-bg); color: var(--head-fg); border-radius: 10px; padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; justify-content: space-between; }
+.brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.logo { width: 46px; height: 46px; border-radius: 10px; background: #0f766e; display: grid; place-items: center; flex: none; }
+.top h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.01em; }
+.top .sub { color: var(--head-sub); font-size: 13px; }
+.facts { display: flex; flex-wrap: wrap; gap: 8px; }
+.fact { background: color-mix(in srgb, #fff 9%, transparent); border: 1px solid color-mix(in srgb, #fff 18%, transparent); border-radius: 8px; padding: 6px 12px; text-align: center; }
+.fact b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.fact span { font-size: 11px; color: var(--head-sub); }
+
+/* grid */
+.cols { display: grid; grid-template-columns: minmax(0, 270px) minmax(0, 1fr) minmax(0, 290px); gap: 14px; align-items: start; }
+.col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+/* card */
+.card { --c: var(--c-ops); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; min-width: 0; }
+.card > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px;
+  background: color-mix(in srgb, var(--c) 13%, var(--surface)); border-bottom: 1px solid color-mix(in srgb, var(--c) 30%, var(--line)); }
+.card > header h2 { font-size: 12px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--c); text-wrap: balance; }
+.card .body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.card.users { --c: var(--c-users); } .card.sec { --c: var(--c-sec); } .card.edge { --c: var(--c-edge); }
+.card.svc { --c: var(--c-svc); } .card.data { --c: var(--c-data); } .card.rag { --c: var(--c-rag); }
+.card.ops { --c: var(--c-ops); } .card.road { --c: var(--c-road); }
+.future { border-style: dashed; }
+
+/* pills */
+.pill { font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: 0.04em; padding: 1px 7px; border-radius: 999px; white-space: nowrap; border: 1px solid transparent; }
+.pill.ex { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.pill.new { background: var(--new-bg); color: var(--new); border-color: color-mix(in srgb, var(--new) 40%, transparent); }
+.pill.fut { background: var(--fut-bg); color: var(--fut); border: 1px dashed color-mix(in srgb, var(--fut) 55%, transparent); }
+
+/* rows inside cards */
+.item { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.item:last-child { border-bottom: 0; padding-bottom: 0; }
+.item b { font-weight: 600; }
+.item p { grid-column: 1 / -1; color: var(--muted); font-size: 12.5px; }
+.tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.tag { font-family: var(--mono); font-size: 11px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; color: var(--ink); }
+.tag.fut { border-style: dashed; color: var(--fut); background: transparent; }
+.tag.new { background: var(--new-bg); color: var(--new); border-color: color-mix(in srgb, var(--new) 40%, transparent); }
+.tag.hot { color: var(--c-edge); border-color: color-mix(in srgb, var(--c-edge) 45%, var(--line)); }
+.checks li { display: grid; grid-template-columns: 14px 1fr; gap: 6px; font-size: 12.5px; padding: 2px 0; }
+.checks li::before { content: "\2713"; color: var(--ok); font-weight: 700; }
+.checks li.f::before { content: "\25CB"; color: var(--fut); }
+.checks li.f { color: var(--muted); }
+
+/* path connector */
+.hop { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--muted); font-size: 11.5px; font-family: var(--mono); }
+.hop::before, .hop::after { content: ""; flex: 1; height: 0; border-top: 1.5px solid var(--line); }
+.hop span { white-space: nowrap; }
+
+/* service cards */
+.svcs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 10px 12px; }
+.s { border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); padding: 9px 10px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.s.new { border: 1.5px dashed var(--c-rag); background: color-mix(in srgb, var(--c-rag) 8%, var(--surface)); }
+.s .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.s h3 { font-size: 13.5px; font-weight: 600; }
+.s .port { font-family: var(--mono); font-size: 12px; color: var(--c-svc); font-weight: 500; }
+.s.new .port { color: var(--c-rag); }
+.s p { color: var(--muted); font-size: 12px; }
+.s .stack { font-size: 11.5px; }
+.store { font-family: var(--mono); font-size: 11px; border-radius: 4px; padding: 1px 6px; align-self: flex-start; color: var(--c-data); background: color-mix(in srgb, var(--c-data) 12%, transparent); border: 1px solid color-mix(in srgb, var(--c-data) 35%, transparent); }
+
+/* call graph */
+.calls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 10px 12px 4px; }
+.call { display: grid; grid-template-columns: 20px 1fr; gap: 6px; align-items: center; background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font-size: 11.5px; min-width: 0; }
+.call i { font-style: normal; font-family: var(--mono); font-weight: 600; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; background: var(--c-svc); color: var(--surface); }
+.call.new { border: 1.5px dashed var(--c-rag); }
+.call.new i { background: var(--c-rag); }
+.patterns { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px 10px; font-size: 12px; color: var(--muted); }
+.patterns b { color: var(--ink); font-family: var(--mono); font-size: 11px; font-weight: 500; }
+
+/* data layer */
+.stores { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 10px 12px 4px; }
+.db { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: var(--surface-2); display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.db.new { border: 1.5px dashed var(--c-rag); }
+.db h3 { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.db p { font-size: 12px; color: var(--muted); }
+.rule { margin: 4px 12px 10px; padding: 6px 10px; border-radius: 5px; background: color-mix(in srgb, var(--c-data) 10%, var(--surface)); font-size: 12px; }
+
+/* RAG band */
+.rag-band { display: grid; gap: 12px; padding: 12px; }
+.lane { display: grid; grid-template-columns: 120px 1fr; gap: 10px; align-items: stretch; }
+.lane-label { display: flex; flex-direction: column; justify-content: center; gap: 2px; border-radius: 6px; padding: 8px 10px; background: color-mix(in srgb, var(--c-rag) 13%, var(--surface)); color: var(--c-rag); }
+.lane-label b { font-size: 12px; letter-spacing: 0.07em; text-transform: uppercase; }
+.lane-label span { font-size: 11.5px; color: var(--muted); }
+.steps { display: grid; gap: 10px; min-width: 0; }
+.steps.w { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.steps.r { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.step { position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); padding: 8px 9px 9px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.step:not(:last-child)::after { content: "\2192"; position: absolute; right: -10px; top: 50%; transform: translateY(-50%); z-index: 2; width: 10px; text-align: center; color: var(--c-rag); font-weight: 700; font-size: 13px; }
+.step .n { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--surface); background: var(--c-rag); width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; }
+.step h3 { font-size: 12.5px; font-weight: 600; line-height: 1.25; }
+.step p { font-size: 11.5px; color: var(--muted); }
+.step.gate { border-color: var(--c-sec); }
+.step.llm { border: 2px solid var(--c-svc); }
+.step .out { font-family: var(--mono); font-size: 10.5px; color: var(--c-sec); }
+.escalate { margin-left: 130px; display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; align-items: center; color: var(--muted); }
+.escalate .chip { border: 1.5px dashed var(--c-sec); color: var(--c-sec); border-radius: 5px; padding: 2px 8px; font-weight: 600; }
+.standins { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+
+/* strips */
+.std { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.benefits { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+.ben { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.ben b { display: block; font-size: 12.5px; margin-bottom: 2px; }
+.ben p { font-size: 12px; color: var(--muted); }
+.legend { display: grid; gap: 7px; font-size: 12px; }
+.legend .ln { display: grid; grid-template-columns: 54px 1fr; gap: 8px; align-items: center; }
+.legend svg { display: block; }
+.foot { color: var(--muted); font-size: 12px; text-align: center; }
+
+@media (max-width: 1180px) {
+  .cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .col.mid { grid-column: 1 / -1; order: -1; }
+  .steps.r { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .benefits { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .calls, .stores { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .cols { grid-template-columns: minmax(0, 1fr); }
+  .svcs { grid-template-columns: minmax(0, 1fr); }
+  .steps.w, .steps.r { grid-template-columns: minmax(0, 1fr); }
+  .step:not(:last-child)::after { content: "\2193"; right: auto; left: 50%; top: auto; bottom: -13px; transform: translateX(-50%); }
+  .lane { grid-template-columns: minmax(0, 1fr); }
+  .escalate { margin-left: 0; }
+  .benefits { grid-template-columns: minmax(0, 1fr); }
+  .stores, .calls { grid-template-columns: minmax(0, 1fr); }
+  .top h1 { font-size: 20px; }
+}
+</style>
+
+<div class="page">
+
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 32 32" fill="none"><path d="M16 5l9.5 3.7v6.6c0 5.3-3.8 9.3-9.5 10.9-5.7-1.6-9.5-5.6-9.5-10.9V8.7L16 5z" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M12 15.5l3 3 5-6" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <div>
+        <h1>Insure</h1>
+        <p class="sub">Insurance microservices + RAG assistant. Local-first, native on localhost.</p>
+      </div>
+    </div>
+    <div class="facts" aria-label="Project at a glance">
+      <div class="fact"><b>7</b><span>backend services</span></div>
+      <div class="fact"><b>4</b><span>data stores</span></div>
+      <div class="fact"><b>124 / 128</b><span>features passing</span></div>
+      <div class="fact"><b>66</b><span>live verify checks</span></div>
+      <div class="fact"><b>₹</b><span>whole rupees only</span></div>
+    </div>
+  </header>
+
+  <div class="cols">
+
+    <!-- LEFT: people, security, standards -->
+    <div class="col">
+      <section class="card users">
+        <header><h2>Users &amp; roles</h2></header>
+        <div class="body">
+          <div class="item"><b>Client</b><span class="pill ex">EXISTING</span>
+            <p>Role <code>CLIENT</code>. Gets quotes, buys and pays policies, files claims, tracks payouts, asks the assistant. Sees only own records.</p></div>
+          <div class="item"><b>Admin</b><span class="pill ex">EXISTING</span>
+            <p>Role <code>ADMIN</code>. Reviews, approves or rejects claims, disburses payouts, reads ledger, underwriting and audit, manages the knowledge base.</p></div>
+          <div class="item"><b>Seeded accounts only</b><span class="pill ex">EXISTING</span>
+            <p>Admin plus three clients loaded by the gateway at startup. No sign-up.</p></div>
+          <div class="tags"><span class="tag fut">self-sign-up</span><span class="tag fut">product CRUD</span><span class="tag fut">fraud flags</span><span class="pill fut">FUTURE</span></div>
+        </div>
+      </section>
+
+      <section class="card sec">
+        <header><h2>Security: defence in depth</h2></header>
+        <div class="body">
+          <ul class="checks">
+            <li>JWT (HS256, 60 min) verified only at the gateway</li>
+            <li><code>X-Internal-Key</code> on every downstream route except <code>/health</code></li>
+            <li>RBAC enforced twice: gateway guard + owning service</li>
+            <li>Client on a foreign resource gets 404, never 403</li>
+            <li><code>/internal/*</code> never proxied (gateway 404)</li>
+            <li>One error envelope; no stack traces leak</li>
+            <li><code>X-Request-Id</code> echoed, forwarded, logged</li>
+            <li>No passwords, JWTs or card tokens in logs</li>
+            <li>Database-per-service: no cross-service access</li>
+            <li>RAG scope filter runs before retrieval <span class="pill new">NEW</span></li>
+            <li class="f">HTTPS / TLS at the edge</li>
+            <li class="f">Secrets vault, SSO / MFA</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="card ops">
+        <header><h2>Cross-service standards</h2></header>
+        <div class="body">
+          <div class="std">
+            <span class="tag">snake_case JSON</span><span class="tag">UUIDv4 ids</span><span class="tag">ISO-8601 UTC ms</span>
+            <span class="tag">money = *_inr</span><span class="tag">no paise, no floats</span><span class="tag">page / page_size</span>
+            <span class="tag">POL- CLM- INV- PAY-</span><span class="tag">GET /health</span>
+          </div>
+          <p style="color:var(--muted);font-size:12px">Check order: 401, 403, 400, 422, 404, 409, business 422, 502/504.</p>
+        </div>
+      </section>
+    </div>
+
+    <!-- CENTER: request path -->
+    <div class="col mid">
+      <section class="card edge">
+        <header><h2>Edge &amp; access</h2><span class="pill ex">EXISTING</span></header>
+        <div class="body">
+          <div class="item"><b>React SPA <span class="mono">:5173</span></b><span class="tag">Vite · TS · Tailwind</span>
+            <p>React 18, React Router, TanStack Query. Client portal and admin dashboard in one app. Token in <code>localStorage["access_token"]</code>; a 401 clears it and goes to <code>/login</code>. Talks to the gateway only (<code>VITE_API_BASE_URL</code>). Rupees formatted at the UI edge as ₹5,00,000.</p></div>
+        </div>
+      </section>
+
+      <div class="hop"><span>REST / JSON · Bearer JWT · /api/v1</span></div>
+
+      <section class="card edge">
+        <header><h2>API Gateway <span class="mono" style="text-transform:none;letter-spacing:0">:8000</span></h2><span class="pill ex">EXISTING</span></header>
+        <div class="body">
+          <p style="color:var(--muted);font-size:12.5px">Node.js + TypeScript + Express. Stateless: seeded users in memory, no database.</p>
+          <div class="tags">
+            <span class="tag hot">JWT HS256 · 3600 s</span><span class="tag hot">role guard</span>
+            <span class="tag hot">strips X-User-* / X-Internal-Key</span><span class="tag hot">injects verified identity</span>
+            <span class="tag hot">/internal → 404</span><span class="tag hot">X-Request-Id</span><span class="tag hot">CORS :5173 only</span>
+            <span class="tag hot">/api/v1/* proxy</span><span class="tag hot">/system/health</span><span class="tag new">+ /rag proxy</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="hop"><span>public routes + X-Internal-Key, X-User-Id, X-User-Role</span></div>
+
+      <section class="card svc">
+        <header><h2>Microservices layer</h2><span class="mono" style="font-size:11px;color:var(--muted)">direct HTTP on localhost</span></header>
+        <div class="svcs">
+          <article class="s"><div class="row"><h3>Policy</h3><span class="port">:8001</span></div>
+            <span class="stack">Python · FastAPI</span><span class="store">PostgreSQL policy_db</span>
+            <p>Quotes, policy lifecycle, coverage check, cancel.</p><span class="pill ex" style="align-self:flex-start">EXISTING</span></article>
+          <article class="s"><div class="row"><h3>Claims</h3><span class="port">:8002</span></div>
+            <span class="stack">Node.js · Express · TS</span><span class="store">MongoDB claims_db</span>
+            <p>FNOL, review, approve, reject, status history.</p><span class="pill ex" style="align-self:flex-start">EXISTING</span></article>
+          <article class="s"><div class="row"><h3>Underwriting</h3><span class="port">:8003</span></div>
+            <span class="stack">Python · FastAPI</span><span class="store">Redis (uw:)</span>
+            <p>Deterministic risk score, tier, premium in whole INR.</p><span class="pill ex" style="align-self:flex-start">EXISTING</span></article>
+          <article class="s"><div class="row"><h3>Billing &amp; Payouts</h3><span class="port">:8004</span></div>
+            <span class="stack">Python · FastAPI</span><span class="store">PostgreSQL billing_db</span>
+            <p>Invoices, simulated card payments, payouts, double-entry ledger.</p><span class="pill ex" style="align-self:flex-start">EXISTING</span></article>
+          <article class="s"><div class="row"><h3>Notify &amp; Audit</h3><span class="port">:8005</span></div>
+            <span class="stack">Python · FastAPI</span><span class="store">MongoDB notify_db</span>
+            <p>Append-only audit events, per-user notifications.</p><span class="pill ex" style="align-self:flex-start">EXISTING</span></article>
+          <article class="s new"><div class="row"><h3>RAG Assistant</h3><span class="port">:8006</span></div>
+            <span class="stack">Python · FastAPI</span><span class="store">SQLite file</span>
+            <p>Scoped hybrid retrieval and cited answers over policy and claims documents.</p><span class="pill new" style="align-self:flex-start">NEW</span></article>
+        </div>
+        <div class="calls" aria-label="Service call graph">
+          <div class="call"><i>A</i><span>Policy → Underwriting</span></div>
+          <div class="call"><i>B</i><span>Policy → Billing</span></div>
+          <div class="call"><i>C</i><span>Billing → Policy</span></div>
+          <div class="call"><i>D</i><span>Claims → Policy</span></div>
+          <div class="call"><i>E</i><span>Claims → Billing</span></div>
+          <div class="call"><i>F</i><span>Billing → Claims</span></div>
+          <div class="call"><i>G</i><span>Gateway, Policy, Claims, Billing → Notify</span></div>
+          <div class="call new"><i>H</i><span>RAG → Notify <span class="pill new">NEW</span></span></div>
+        </div>
+        <div class="patterns"><span><b>FAIL-FAST</b> call peers before saving</span><span><b>COMMIT-THEN-SYNC</b> save, then idempotent peer call</span><span><b>BEST-EFFORT</b> notify never changes the response</span></div>
+      </section>
+
+      <section class="card data">
+        <header><h2>Data layer: private, one owner each</h2></header>
+        <div class="stores">
+          <div class="db"><h3>PostgreSQL 16</h3><span class="mono" style="color:var(--muted)">local :5433</span><p><b>policy_db</b> (Policy), <b>billing_db</b> (Billing). Ledger rows are immutable.</p></div>
+          <div class="db"><h3>MongoDB 7</h3><span class="mono" style="color:var(--muted)">:27017</span><p><b>claims_db</b> (Claims), <b>notify_db</b> (Notify). Audit is insert-only.</p></div>
+          <div class="db"><h3>Redis</h3><span class="mono" style="color:var(--muted)">:6379</span><p>Key prefix <code>uw:</code>. Cached assessments for Underwriting.</p></div>
+          <div class="db new"><h3>SQLite <span class="pill new">NEW</span></h3><span class="mono" style="color:var(--muted)">rag.sqlite3</span><p>Documents and chunks with vectors and scope tags. Owned by RAG only.</p></div>
+        </div>
+        <p class="rule"><b>Hard rule:</b> no service reads another service's store or imports its models. Other services' ids are plain references: no foreign keys, no cross-store joins, no distributed transactions.</p>
+      </section>
+    </div>
+
+    <!-- RIGHT: quality, roadmap, legend -->
+    <div class="col">
+      <section class="card ops">
+        <header><h2>Harness &amp; quality</h2></header>
+        <div class="body">
+          <ul class="checks">
+            <li><code>features.json</code>: 124 / 128 pass (INF-001..004 pending; RAG features added)</li>
+            <li><code>verify_local.py</code>: 66 checks (health, contracts, client and admin journeys)</li>
+            <li><code>quality_gate.sh</code>: ruff, pytest, eslint, vitest, build</li>
+            <li>Hooks: SessionStart, PostToolUse, Stop</li>
+            <li>Native infra scripts for Postgres, Mongo, Redis</li>
+            <li>Context files are ground truth: <code>context/01-04</code></li>
+            <li class="f">Docker Desktop cannot run on this Windows Server, so INF-001..004 stay open</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="card road future">
+        <header><h2>Roadmap</h2><span class="pill fut">FUTURE</span></header>
+        <div class="body">
+          <div class="tags">
+            <span class="tag fut">Docker + compose</span><span class="tag fut">CI/CD (Phase 5)</span><span class="tag fut">Kubernetes</span>
+            <span class="tag fut">cloud deployment</span><span class="tag fut">real embeddings model</span><span class="tag fut">cross-encoder reranker</span>
+            <span class="tag fut">pgvector / FAISS</span><span class="tag fut">PDF parsing</span><span class="tag fut">payment gateway</span>
+            <span class="tag fut">email / SMS</span><span class="tag fut">register page</span><span class="tag fut">product management</span><span class="tag fut">fraud scoring</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card ops">
+        <header><h2>Legend</h2></header>
+        <div class="body legend">
+          <div class="ln"><span class="pill ex" style="justify-self:start">EXISTING</span><span>built and tested</span></div>
+          <div class="ln"><span class="pill new" style="justify-self:start">NEW</span><span>RAG assistant, added now</span></div>
+          <div class="ln"><span class="pill fut" style="justify-self:start">FUTURE</span><span>planned, not built</span></div>
+          <div class="ln"><svg width="48" height="10" aria-hidden="true"><line x1="0" y1="5" x2="48" y2="5" stroke="var(--c-edge)" stroke-width="2.5"/></svg><span>user request (JWT)</span></div>
+          <div class="ln"><svg width="48" height="10" aria-hidden="true"><line x1="0" y1="5" x2="48" y2="5" stroke="var(--c-svc)" stroke-width="2"/></svg><span>service call (internal key)</span></div>
+          <div class="ln"><svg width="48" height="10" aria-hidden="true"><line x1="0" y1="5" x2="48" y2="5" stroke="var(--c-data)" stroke-width="2" stroke-dasharray="2 3"/></svg><span>data access (owner only)</span></div>
+          <div class="ln"><svg width="48" height="10" aria-hidden="true"><line x1="0" y1="5" x2="48" y2="5" stroke="var(--c-rag)" stroke-width="2" stroke-dasharray="6 3"/></svg><span>new or future component</span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- RAG pipeline -->
+  <section class="card rag">
+    <header><h2>AI &amp; RAG pipeline: scoped retrieval, one LLM call, verified citations</h2><span class="pill new">NEW</span></header>
+    <div class="rag-band">
+
+      <div class="lane">
+        <div class="lane-label"><b>Write path</b><span>admin ingest<br><code>POST /rag/documents</code></span></div>
+        <div class="steps w">
+          <div class="step"><span class="n">1</span><h3>Document ingest</h3><p>Policy wordings, claim narratives, claims SOPs. Plain text or Markdown, versioned.</p></div>
+          <div class="step"><span class="n">2</span><h3>Clause-aware chunking</h3><p>Up to 250 words. Keeps headings, lists and tables together; heading path leads each chunk.</p></div>
+          <div class="step"><span class="n">3</span><h3>Metadata enrichment</h3>
+            <div class="tags"><span class="tag">doc_id</span><span class="tag">doc_type</span><span class="tag hot">policy_plan_id</span><span class="tag hot">version</span><span class="tag">effective_date</span><span class="tag hot">owner_user_id</span><span class="tag hot">visibility_role</span></div></div>
+          <div class="step"><span class="n">4</span><h3>Embed + tokenise → hybrid store</h3><p>Dense 256-d hashed vectors and BM25 terms, same chunk and same tags in both.</p></div>
+        </div>
+      </div>
+
+      <div class="lane">
+        <div class="lane-label"><b>Read path</b><span>client or admin<br><code>POST /rag/query</code></span></div>
+        <div class="steps r">
+          <div class="step"><span class="n">1</span><h3>RBAC &amp; scope resolver</h3><p>Role, owner, plan and version become a filter before any search. Clients never see ADMIN chunks.</p></div>
+          <div class="step"><span class="n">2</span><h3>Hybrid retriever</h3><p>Dense top-20 plus BM25 top-20, over allowed chunks only.</p></div>
+          <div class="step"><span class="n">3</span><h3>RRF fusion + reranker</h3><p>Fuse ranks (k = 60), rerank, keep the top 5 chunks.</p></div>
+          <div class="step gate"><span class="n">4</span><h3>Confidence &amp; abstention gate</h3><p>Best score below 0.35, or nothing allowed: no answer is generated.</p><span class="out">→ ESCALATED</span></div>
+          <div class="step llm"><span class="n">5</span><h3>Grounded generator</h3><p>Claude when <code>ANTHROPIC_API_KEY</code> is set, else a local extractive generator. Strict JSON: answer + citations.</p></div>
+          <div class="step gate"><span class="n">6</span><h3>Citation verifier + audit</h3><p>Drops citations outside the top 5. None left: no answer. Logs one event to Notify.</p><span class="out">→ ESCALATED</span></div>
+        </div>
+      </div>
+
+      <div class="escalate">
+        <span class="chip">ESCALATED</span>
+        <span>A normal 200 outcome: no answer, a reason (<code>LOW_CONFIDENCE</code>, <code>NO_ALLOWED_CONTEXT</code>, <code>CITATION_UNVERIFIED</code>), <code>RAG_QUERY_ESCALATED</code> in the admin audit trail, and a notification to the asker.</span>
+      </div>
+
+      <div class="standins">
+        <span><b>Today:</b> deterministic local stand-ins, so the pipeline runs with no model server.</span>
+        <span class="tag">hashed embeddings</span><span class="tag">lexical reranker</span><span class="tag">SQLite store</span><span class="tag">text / Markdown input</span>
+        <span><b>Later:</b></span>
+        <span class="tag fut">embeddings model</span><span class="tag fut">cross-encoder</span><span class="tag fut">pgvector / FAISS</span><span class="tag fut">PDF parser</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="benefits" aria-label="Key benefits">
+    <div class="ben"><b>Database-per-service</b><p>Each store has one owner. Services meet only over HTTP.</p></div>
+    <div class="ben"><b>Contract first</b><p>Routes, fields and errors live in <code>context/02</code>; code follows.</p></div>
+    <div class="ben"><b>Deterministic scoring</b><p>Same input, same score and premium. Pure functions, whole rupees.</p></div>
+    <div class="ben"><b>Grounded answers</b><p>Every answer cites stored chunks, or the question is escalated.</p></div>
+    <div class="ben"><b>Scoped retrieval</b><p>The caller's permissions filter chunks before ranking.</p></div>
+    <div class="ben"><b>Native first</b><p>Runs on localhost with no Docker; containers come in Phase 5.</p></div>
+  </section>
+
+  <p class="foot">Source of truth: <code>context/01-architecture.md</code> to <code>04-domain-rules.md</code> and <code>harness/progress.md</code>.</p>
+</div>

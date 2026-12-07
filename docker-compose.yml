@@ -1,0 +1,331 @@
+# Full-stack Docker Compose for VM / multi-container deployment.
+# Local native dev databases only -> docker-compose.infra.yml.
+#
+# Quick start:
+#   cp .env.example .env
+#   # Generate PII_ENCRYPTION_KEY (and set JWT_SECRET / INTERNAL_API_KEY) in .env:
+#   #   docker compose build profile && docker compose run --rm --no-deps profile python -m app.keygen
+#   docker compose up -d --build
+
+name: insurance-platform
+
+services:
+  # ---- Backing stores (isolated per service via init scripts) ------------------------------
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-postgres_admin_pw}
+      POSTGRES_DB: postgres
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./harness/infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U policy_svc -d policy_db -tAc 'select 1' && psql -U billing_svc -d billing_db -tAc 'select 1'"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks:
+      - insurance-net
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ADMIN_PASSWORD:-mongo_admin_pw}
+    volumes:
+      - mongo_data:/data/db
+      - ./harness/infra/mongo/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet 'mongodb://claims_svc:claims_pw@localhost:27017/claims_db?authSource=claims_db' --eval 'db.runCommand({ping:1}).ok' && mongosh --quiet 'mongodb://notify_svc:notify_pw@localhost:27017/notify_db?authSource=notify_db' --eval 'db.runCommand({ping:1}).ok'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - insurance-net
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks:
+      - insurance-net
+
+  # ---- Backend microservices ---------------------------------------------------------------
+  notify:
+    build:
+      context: ./services/notify
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      PORT: "8005"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      NOTIFY_MONGO_URL: mongodb://notify_svc:notify_pw@mongo:27017/notify_db?authSource=notify_db
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8005/health', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    networks:
+      - insurance-net
+
+  underwriting:
+    build:
+      context: ./services/underwriting
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: "8003"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      UNDERWRITING_REDIS_URL: redis://redis:6379/0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    networks:
+      - insurance-net
+
+  billing:
+    build:
+      context: ./services/billing
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8004"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      BILLING_DATABASE_URL: postgresql+psycopg://billing_svc:billing_pw@postgres:5432/billing_db
+      POLICY_SERVICE_URL: http://policy:8001
+      CLAIMS_SERVICE_URL: http://claims:8002
+      NOTIFY_SERVICE_URL: http://notify:8005
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8004/health', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    networks:
+      - insurance-net
+
+  policy:
+    build:
+      context: ./services/policy
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8001"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      POLICY_DATABASE_URL: postgresql+psycopg://policy_svc:policy_pw@postgres:5432/policy_db
+      UNDERWRITING_SERVICE_URL: http://underwriting:8003
+      BILLING_SERVICE_URL: http://billing:8004
+      NOTIFY_SERVICE_URL: http://notify:8005
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 15s
+    networks:
+      - insurance-net
+
+  claims:
+    build:
+      context: ./services/claims
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      PORT: "8002"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CLAIMS_MONGO_URL: mongodb://claims_svc:claims_pw@mongo:27017/claims_db?authSource=claims_db
+      POLICY_SERVICE_URL: http://policy:8001
+      BILLING_SERVICE_URL: http://billing:8004
+      NOTIFY_SERVICE_URL: http://notify:8005
+      RAG_SERVICE_URL: http://rag:8006
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    networks:
+      - insurance-net
+
+  rag:
+    build:
+      context: ./services/rag
+    restart: unless-stopped
+    volumes:
+      - rag_data:/data
+    environment:
+      PORT: "8006"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      RAG_DATABASE_PATH: /data/rag.sqlite3
+      RAG_LOCAL_BLOB_DIR: /data/blobs
+      RAG_CONFIDENCE_THRESHOLD: ${RAG_CONFIDENCE_THRESHOLD:-0.35}
+      NOTIFY_SERVICE_URL: http://notify:8005
+      POLICY_SERVICE_URL: http://policy:8001
+      SECURITY_SERVICE_URL: http://security:8008
+      AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:-}
+      AZURE_STORAGE_ACCOUNT_URL: ${AZURE_STORAGE_ACCOUNT_URL:-}
+      AZURE_STORAGE_CONTAINER: ${AZURE_STORAGE_CONTAINER:-rag-documents}
+      FOUNDRY_ENDPOINT: ${FOUNDRY_ENDPOINT:-}
+      FOUNDRY_API_KEY: ${FOUNDRY_API_KEY:-}
+      FOUNDRY_CHAT_DEPLOYMENT: ${FOUNDRY_CHAT_DEPLOYMENT:-}
+      FOUNDRY_EMBEDDING_DEPLOYMENT: ${FOUNDRY_EMBEDDING_DEPLOYMENT:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8006/health', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 20s
+    networks:
+      - insurance-net
+
+  profile:
+    build:
+      context: ./services/profile
+    restart: unless-stopped
+    volumes:
+      - profile_data:/data
+    environment:
+      PORT: "8007"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      PROFILE_DATABASE_PATH: /data/profile.sqlite3
+      NOTIFY_SERVICE_URL: http://notify:8005
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8007/health', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    networks:
+      - insurance-net
+
+  security:
+    build:
+      context: ./services/security
+    restart: unless-stopped
+    volumes:
+      - security_data:/data
+    environment:
+      PORT: "8008"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SECURITY_DATABASE_PATH: /data/security.sqlite3
+      NOTIFY_SERVICE_URL: http://notify:8005
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8008/health', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    networks:
+      - insurance-net
+
+  # ---- API Gateway -------------------------------------------------------------------------
+  gateway:
+    build:
+      context: ./services/gateway
+    restart: unless-stopped
+    depends_on:
+      notify:
+        condition: service_healthy
+      underwriting:
+        condition: service_healthy
+      policy:
+        condition: service_healthy
+      billing:
+        condition: service_healthy
+      claims:
+        condition: service_healthy
+      rag:
+        condition: service_healthy
+      profile:
+        condition: service_healthy
+      security:
+        condition: service_healthy
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1:8000}:8000"
+    environment:
+      PORT: "8000"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_EXPIRES_IN_SECONDS: ${JWT_EXPIRES_IN_SECONDS:-3600}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost}
+      SEED_USERS_FILE: ./seed/users.json
+      POLICY_SERVICE_URL: http://policy:8001
+      CLAIMS_SERVICE_URL: http://claims:8002
+      UNDERWRITING_SERVICE_URL: http://underwriting:8003
+      BILLING_SERVICE_URL: http://billing:8004
+      NOTIFY_SERVICE_URL: http://notify:8005
+      RAG_SERVICE_URL: http://rag:8006
+      PROFILE_SERVICE_URL: http://profile:8007
+      SECURITY_SERVICE_URL: http://security:8008
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    networks:
+      - insurance-net
+
+  # ---- Frontend (SPA + Nginx reverse proxy for /api/v1) ----------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: /api/v1
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-80}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/nginx-health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - insurance-net
+
+volumes:
+  pg_data:
+  mongo_data:
+  rag_data:
+  profile_data:
+  security_data:
+
+networks:
+  insurance-net:
+    driver: bridge

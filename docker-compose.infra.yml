@@ -1,0 +1,75 @@
+# Backing stores ONLY. The 6 microservices and the frontend run natively on localhost (see CLAUDE.md).
+#
+#   docker compose -f docker-compose.infra.yml up -d --wait     # start + wait until healthy
+#   docker compose -f docker-compose.infra.yml down              # stop, keep data
+#   docker compose -f docker-compose.infra.yml down -v           # stop + wipe data (fresh DBs; re-runs init scripts)
+#
+# Database-per-service (context/01 §2, 03): one engine per technology, one database AND one login per service.
+# A service's login cannot even connect to another service's database (checked by features INF-004).
+#
+#   service      store        database      login         URL (see harness/env.local.example)
+#   policy       PostgreSQL   policy_db     policy_svc    postgresql+psycopg://policy_svc:policy_pw@localhost:5432/policy_db
+#   billing      PostgreSQL   billing_db    billing_svc   postgresql+psycopg://billing_svc:billing_pw@localhost:5432/billing_db
+#   claims       MongoDB      claims_db     claims_svc    mongodb://claims_svc:claims_pw@localhost:27017/claims_db?authSource=claims_db
+#   notify       MongoDB      notify_db     notify_svc    mongodb://notify_svc:notify_pw@localhost:27017/notify_db?authSource=notify_db
+#   underwriting Redis        db 0          (none)        redis://localhost:6379/0
+#   gateway      none
+#
+# Init scripts run only on an EMPTY data volume. After editing them, run `down -v` and `up` again.
+# Credentials below are LOCAL DEV ONLY.
+
+name: insurance-infra
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: insurance-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_admin_pw
+      POSTGRES_DB: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./harness/infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # passes only after init created both databases + logins (pg_isready alone passes during init)
+      test: ["CMD-SHELL", "psql -U policy_svc -d policy_db -tAc 'select 1' && psql -U billing_svc -d billing_db -tAc 'select 1'"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mongo:
+    image: mongo:7
+    container_name: insurance-mongo
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: mongo_admin_pw
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - ./harness/infra/mongo/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # passes only after init created the per-service users
+      test: ["CMD-SHELL", "mongosh --quiet 'mongodb://claims_svc:claims_pw@localhost:27017/claims_db?authSource=claims_db' --eval 'db.runCommand({ping:1}).ok' && mongosh --quiet 'mongodb://notify_svc:notify_pw@localhost:27017/notify_db?authSource=notify_db' --eval 'db.runCommand({ping:1}).ok'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: insurance-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pg_data:
+  mongo_data:
