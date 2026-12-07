@@ -124,3 +124,32 @@ docker compose up -d --build       # rebuild & roll updated containers after git
 docker compose down                # stop containers (keeps DB & SQLite volumes)
 docker compose down -v             # stop and WIPE all database & SQLite volumes
 ```
+
+---
+
+## 5. CI/CD with GitHub Actions & Docker Hub
+
+The workflow at `.github/workflows/docker-ci-cd.yml` automates:
+1. **CI (`ci`):** runs `harness/quality_gate.sh all --strict` and `docker compose -f docker-compose.yml config -q` on every push or pull request to `main`.
+2. **Build & Push (`build-and-push`):** builds all 10 custom images and pushes `<DOCKERHUB_USERNAME>/insurance-<service>:latest` and `:<git-sha>` to Docker Hub on pushes to `main`.
+3. **Optional CD (`deploy`):** if `VM_HOST`, `VM_USER`, and `VM_SSH_KEY` GitHub secrets are configured, SSHs into the VM and runs `docker compose pull && docker compose up -d`.
+
+### Required GitHub Secrets (`Settings → Secrets and variables → Actions`)
+- `DOCKERHUB_USERNAME` — your lowercase Docker Hub username
+- `DOCKERHUB_TOKEN` — a Docker Hub Personal Access Token (Read & Write)
+
+### Optional GitHub Secrets for Automatic VM Deployment
+- `VM_HOST` — VM public IP address
+- `VM_USER` — SSH username (for example `azureuser`)
+- `VM_SSH_KEY` — private SSH key matching the VM's `~/.ssh/authorized_keys`
+- `VM_APP_DIR` — repo folder on the VM (defaults to `InsurenceApp`)
+
+### Pulling Docker Hub images manually on the VM
+Add your Docker Hub username to `.env` on the VM (`DOCKERHUB_USERNAME=<your-username>`), then pull and restart without building on the VM:
+
+```bash
+cd ~/InsurenceApp
+git pull
+docker compose pull
+docker compose up -d
+```

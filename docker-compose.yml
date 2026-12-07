@@ -60,6 +60,7 @@ services:
 
   # ---- Backend microservices ---------------------------------------------------------------
   notify:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-notify:${IMAGE_TAG:-latest}
     build:
       context: ./services/notify
     restart: unless-stopped
@@ -81,6 +82,7 @@ services:
       - insurance-net
 
   underwriting:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-underwriting:${IMAGE_TAG:-latest}
     build:
       context: ./services/underwriting
     restart: unless-stopped
@@ -102,6 +104,7 @@ services:
       - insurance-net
 
   billing:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-billing:${IMAGE_TAG:-latest}
     build:
       context: ./services/billing
     restart: unless-stopped
@@ -126,6 +129,7 @@ services:
       - insurance-net
 
   policy:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-policy:${IMAGE_TAG:-latest}
     build:
       context: ./services/policy
     restart: unless-stopped
@@ -150,6 +154,7 @@ services:
       - insurance-net
 
   claims:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-claims:${IMAGE_TAG:-latest}
     build:
       context: ./services/claims
     restart: unless-stopped
@@ -175,6 +180,7 @@ services:
       - insurance-net
 
   rag:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-rag:${IMAGE_TAG:-latest}
     build:
       context: ./services/rag
     restart: unless-stopped
@@ -207,6 +213,7 @@ services:
       - insurance-net
 
   profile:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-profile:${IMAGE_TAG:-latest}
     build:
       context: ./services/profile
     restart: unless-stopped
@@ -229,6 +236,7 @@ services:
       - insurance-net
 
   security:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-security:${IMAGE_TAG:-latest}
     build:
       context: ./services/security
     restart: unless-stopped
@@ -251,6 +259,7 @@ services:
 
   # ---- API Gateway -------------------------------------------------------------------------
   gateway:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-gateway:${IMAGE_TAG:-latest}
     build:
       context: ./services/gateway
     restart: unless-stopped
@@ -300,6 +309,7 @@ services:
 
   # ---- Frontend (SPA + Nginx reverse proxy for /api/v1) ----------------------------------
   frontend:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-frontend:${IMAGE_TAG:-latest}
     build:
       context: ./frontend
       args:
