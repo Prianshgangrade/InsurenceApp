@@ -256,6 +256,38 @@ services:
       start_period: 10s
     networks:
       - insurance-net
+  agents:
+    image: ${DOCKERHUB_USERNAME:-local}/insurance-agents:${IMAGE_TAG:-latest}
+    build:
+      context: ./services/agents
+    restart: unless-stopped
+    volumes:
+      - agents_data:/data
+    environment:
+      PORT: "8009"
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      AGENTS_DATABASE_PATH: /data/agents.sqlite3
+      AGENTS_MAIL_DIR: /data/outbox
+      AGENTS_POLL_SECONDS: ${AGENTS_POLL_SECONDS:-60}
+      AGENTS_COPILOT_ENABLED: ${AGENTS_COPILOT_ENABLED:-true}
+      POLICY_SERVICE_URL: http://policy:8001
+      CLAIMS_SERVICE_URL: http://claims:8002
+      BILLING_SERVICE_URL: http://billing:8004
+      NOTIFY_SERVICE_URL: http://notify:8005
+      RAG_SERVICE_URL: http://rag:8006
+      SECURITY_SERVICE_URL: http://security:8008
+      FOUNDRY_ENDPOINT: ${FOUNDRY_ENDPOINT:-}
+      FOUNDRY_API_KEY: ${FOUNDRY_API_KEY:-}
+      FOUNDRY_CHAT_DEPLOYMENT: ${FOUNDRY_CHAT_DEPLOYMENT:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8009/health', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    networks:
+      - insurance-net
 
   # ---- API Gateway -------------------------------------------------------------------------
   gateway:
@@ -280,6 +312,8 @@ services:
         condition: service_healthy
       security:
         condition: service_healthy
+      agents:
+        condition: service_healthy
     ports:
       - "${GATEWAY_BIND:-127.0.0.1:8000}:8000"
     environment:
@@ -298,6 +332,7 @@ services:
       RAG_SERVICE_URL: http://rag:8006
       PROFILE_SERVICE_URL: http://profile:8007
       SECURITY_SERVICE_URL: http://security:8008
+      AGENTS_SERVICE_URL: http://agents:8009
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 5s
@@ -335,6 +370,7 @@ volumes:
   rag_data:
   profile_data:
   security_data:
+  agents_data:
 
 networks:
   insurance-net:
