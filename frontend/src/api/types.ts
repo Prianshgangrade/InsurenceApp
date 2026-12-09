@@ -492,7 +492,7 @@ export interface CustomerSummary {
 }
 
 // ---- Security: prompt-injection incidents and bans (02 section 10) ---------------------------------------------
-export type IncidentSource = "ASSISTANT_QUESTION" | "CLAIM_DESCRIPTION" | "CLAIM_DOCUMENT";
+export type IncidentSource = "ASSISTANT_QUESTION" | "CLAIM_DESCRIPTION" | "CLAIM_DOCUMENT" | "AGENT_MESSAGE";
 export type IncidentPattern =
   | "IGNORE_INSTRUCTIONS"
   | "ROLE_OVERRIDE"
@@ -541,4 +541,188 @@ export interface BanAction {
 export interface UserSecurityRecord {
   standing: UserStanding;
   actions: BanAction[];
+}
+
+// ---- Agents (02 section 11) ----------------------------------------------------------------------------------
+export type RefKind = "POLICY" | "CLAIM" | "INVOICE" | "PAYOUT";
+export interface AgentReference {
+  kind: RefKind;
+  id: UUID;
+  number: string;
+}
+export interface AgentReply {
+  conversation_id: UUID;
+  message_id: UUID;
+  status: "ANSWERED" | "CANNOT_HELP";
+  reply: string;
+  references: AgentReference[];
+  citations: Citation[];
+  tools_used: string[];
+  planner: "foundry" | "rules";
+  guard: "PASSED" | "REPLACED";
+  pii_removed: string[];
+}
+export interface ConversationMessage {
+  id: UUID;
+  role: "user" | "agent";
+  text: string;
+  references: AgentReference[];
+  citations: Citation[];
+  created_at: ISODateTime;
+}
+export interface ConversationSummary {
+  id: UUID;
+  agent: "self_service";
+  title: string;
+  message_count: number;
+  created_at: ISODateTime;
+  updated_at: ISODateTime;
+}
+export interface Conversation extends ConversationSummary {
+  messages: ConversationMessage[];
+}
+export type UpdateKind =
+  | "POLICY_ACTIVATED"
+  | "POLICY_CANCELLED"
+  | "PAYMENT_FAILED"
+  | "CLAIM_SUBMITTED"
+  | "CLAIM_UNDER_REVIEW"
+  | "CLAIM_APPROVED"
+  | "CLAIM_REJECTED"
+  | "CLAIM_PAID"
+  | "INVOICE_DUE_SOON"
+  | "POLICY_EXPIRING_30"
+  | "POLICY_EXPIRING_7";
+export interface AgentUpdate {
+  id: UUID;
+  user_id: UUID;
+  kind: UpdateKind;
+  entity_type: "POLICY" | "CLAIM" | "INVOICE" | "PAYMENT";
+  entity_id: UUID | null;
+  number: string | null;
+  title: string;
+  message: string;
+  next_step: string | null;
+  summary: string;
+  summary_writer: "foundry" | "template";
+  read: boolean;
+  read_at: ISODateTime | null;
+  email: "SIMULATED" | "OFF";
+  created_at: ISODateTime;
+}
+export type AgentUpdatePage = Page<AgentUpdate> & { unread_count: number };
+export interface AgentPreferences {
+  email_updates: boolean;
+  updated_at: ISODateTime | null;
+}
+export interface OutboxEmail {
+  id: UUID;
+  update_id: UUID;
+  recipient_user_id: UUID;
+  to: string;
+  subject: string;
+  body: string;
+  file: string;
+  created_at: ISODateTime;
+}
+
+// ---- Later agents (02 section 11.1, 11.2) -------------------------------------------------------------------
+export type DraftField = "policy" | "claim_type" | "incident_date" | "claimed_amount_inr";
+export interface ClaimDraft {
+  policy_id: UUID | null;
+  policy_number: string | null;
+  claim_type: ClaimType | null;
+  incident_date: ISODate | null;
+  claimed_amount_inr: number | null;
+  description: string;
+  missing: DraftField[];
+  notes: string[];
+  drafter: "foundry" | "rules";
+  pii_removed: string[];
+}
+export interface PlanAdvice {
+  requirements: Requirements | null;
+  missing: ("product_type" | "desired_coverage_inr")[];
+  recommendation: RecommendationResult | null;
+  explanation: string;
+  extractor: "foundry" | "rules";
+  explainer: "foundry" | "template";
+  guard: "PASSED" | "REPLACED";
+  pii_removed: string[];
+}
+export type FraudSignalCode =
+  | "EARLY_CLAIM"
+  | "NEAR_COVERAGE_LIMIT"
+  | "FREQUENT_CLAIMS"
+  | "DUPLICATE_INCIDENT"
+  | "LATE_REPORT"
+  | "ASSESSMENT_NOT_ELIGIBLE"
+  | "ASSESSMENT_NEEDS_REVIEW"
+  | "AMOUNT_NOT_SUPPORTED"
+  | "DOCUMENT_PROBLEMS"
+  | "INJECTION_SUSPECTED";
+export type FraudLevel = "LOW" | "MEDIUM" | "HIGH";
+export interface FraudReport {
+  claim_id: UUID;
+  claim_number: string;
+  owner_user_id: UUID;
+  policy_id: UUID;
+  product_type: ProductType;
+  claim_status: ClaimStatus;
+  claimed_amount_inr: number;
+  score: number;
+  level: FraudLevel;
+  signals: { code: FraudSignalCode; points: number; detail: string }[];
+  explanation: string;
+  explainer: "foundry" | "template";
+  assessment_state: "NONE" | "RUNNING" | "READY" | "FAILED";
+  created_at: ISODateTime;
+  updated_at: ISODateTime;
+}
+export type CopilotReason =
+  | "OVER_LIMIT"
+  | "NOTHING_PAYABLE"
+  | "NO_ASSESSMENT"
+  | "ASSESSMENT_FAILED"
+  | "NOT_ELIGIBLE"
+  | "ASSESSMENT_WARNINGS"
+  | "FRAUD_RISK"
+  | "USER_BANNED"
+  | "CLAIMS_REFUSED";
+export interface CopilotDecision {
+  claim_id: UUID;
+  claim_number: string;
+  owner_user_id: UUID;
+  product_type: ProductType;
+  claimed_amount_inr: number;
+  limit_inr: number;
+  approved_amount_inr: number | null;
+  decision: "AUTO_APPROVED" | "LEFT_FOR_ADMIN";
+  reasons: CopilotReason[];
+  fraud_score: number | null;
+  created_at: ISODateTime;
+}
+export interface CopilotStatus {
+  enabled: boolean;
+  limits_inr: Record<ProductType, number>;
+}
+export interface CopilotRun {
+  enabled: boolean;
+  scanned: number;
+  evaluated: number;
+  auto_approved: number;
+  left_for_admin: number;
+  waiting: number;
+}
+export interface BanSuggestion {
+  user_id: UUID;
+  suggestion: "SUGGEST_BAN" | "WATCH" | "LIKELY_FALSE_ALARM";
+  score: number;
+  open_incident_count: number;
+  sources: IncidentSource[];
+  patterns: IncidentPattern[];
+  first_incident_at: ISODateTime;
+  last_incident_at: ISODateTime;
+  reasons: string[];
+  draft_ban_reason: string | null;
 }

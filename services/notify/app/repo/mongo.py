@@ -17,6 +17,7 @@ INDEXES: list[tuple[str, list[tuple[str, int]], str]] = [
     (AUDIT, [("actor_user_id", ASCENDING), ("created_at", DESCENDING)], "actor_created"),
     (AUDIT, [("event_type", ASCENDING), ("created_at", DESCENDING)], "event_type_created"),
     (NOTIFICATIONS, [("user_id", ASCENDING), ("read", ASCENDING), ("created_at", DESCENDING)], "user_read_created"),
+    (NOTIFICATIONS, [("created_at", ASCENDING), ("_id", ASCENDING)], "created_id_asc"),  # the feed (02 §6)
 ]
 _NEWEST_FIRST = [("created_at", DESCENDING), ("_id", DESCENDING)]  # _id breaks same-millisecond ties deterministically
 
@@ -100,6 +101,14 @@ class MongoRepository:
             {"user_id": user_id, "read": False}, {"$set": {"read": True, "read_at": now}}
         )
         return int(result.modified_count)
+
+    async def notifications_after(self, after: tuple[Any, str] | None, limit: int) -> list[dict[str, Any]]:
+        flt: dict[str, Any] = {}
+        if after is not None:
+            at, last_id = after
+            flt = {"$or": [{"created_at": {"$gt": at}}, {"created_at": at, "_id": {"$gt": last_id}}]}
+        cursor = self._notifications.find(flt).sort([("created_at", ASCENDING), ("_id", ASCENDING)]).limit(limit)
+        return [_from_doc(d) for d in await cursor.to_list(length=None)]  # type: ignore[misc]
 
     # ---- audit (read-only) ------------------------------------------------------------------------------
     async def list_audit_events(self, flt: AuditFilter, page: int, page_size: int) -> tuple[list[dict[str, Any]], int]:

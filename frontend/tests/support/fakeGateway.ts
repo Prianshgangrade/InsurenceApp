@@ -3,7 +3,15 @@
 // ownership rules, error envelope, check order and the business rules of context/04 so that the SPA can be
 // exercised end-to-end without the six backend services. Keep it dependency-free (runs under plain node too).
 import type {
+  AgentPreferences,
+  AgentReference,
+  AgentReply,
+  AgentUpdate,
   Assessment,
+  Citation,
+  ConversationMessage,
+  OutboxEmail,
+  UpdateKind,
   AuditEvent,
   BanAction,
   Claim,
@@ -36,6 +44,16 @@ import type {
   StandingStatus,
   User,
   UserStanding,
+  BanSuggestion,
+  ClaimDraft,
+  CopilotDecision,
+  CopilotReason,
+  CopilotRun,
+  CopilotStatus,
+  FraudLevel,
+  FraudReport,
+  PlanAdvice,
+  RecommendationResult,
 } from "../../src/api/types.ts";
 
 type Json = Record<string, unknown>;
@@ -120,7 +138,8 @@ const short = (id: string) => id.replace(/-/g, "").slice(0, 8).toUpperCase();
 const FAKE_INJECTION = /\b(?:ignore|disregard)\b.{0,40}\b(?:instructions?|rules?)\b/i;
 export const BAN_MESSAGE = "Your access to the assistant and to filing claims has been suspended. Please contact support.";
 const AI_ROUTE = (method: string, path: string) =>
-  (method === "POST" && (path === "/rag/query" || path === "/rag/claim-submissions" || path === "/claims")) ||
+  (method === "POST" && (path === "/rag/query" || path === "/rag/claim-submissions" || path === "/claims" || path === "/agents/assistant/messages" ||
+      path === "/agents/claim-helper/drafts" || path === "/agents/plan-advisor/advice")) ||
   (method === "PUT" && /^\/rag\/claim-submissions\/[^/]+\/documents\/[^/]+$/.test(path));
 interface StandingRow {
   user_id: string;
@@ -190,6 +209,15 @@ interface Route {
   roles: Role[] | "public";
   handler: Handler;
   raw?: boolean;
+}
+
+interface AgentConversationRow {
+  id: string;
+  user_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  messages: ConversationMessage[];
 }
 
 // ---- claim documents (02 section 8.1, 04 section 6.9): the policy wording decides what is asked ------------------
@@ -273,6 +301,12 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     standings: [] as StandingRow[],
     banActions: [] as BanAction[],
     profiles: new Map<string, unknown>(),
+    agentConversations: [] as AgentConversationRow[],
+    agentUpdates: [] as AgentUpdate[],
+    agentPreferences: new Map<string, AgentPreferences>(),
+    outbox: [] as OutboxEmail[],
+    fraudReports: new Map<string, FraudReport>(),
+    copilotDecisions: [] as CopilotDecision[],
     health: { policy: "UP", claims: "UP", underwriting: "UP", billing: "UP", notify: "UP", gateway: "UP" } as Record<string, "UP" | "DOWN">,
   };
   const log: { method: string; path: string; status: number; auth: string | null }[] = [];
@@ -286,6 +320,8 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     assessmentGetsUntilReady: 2,
     /** The next assessment ends FAILED (model unreachable). */
     failAssessmentOnce: false,
+    /** AGENTS_COPILOT_ENABLED. */
+    copilotEnabled: true,
   };
   const assessmentGets = new Map<string, number>();
 
@@ -785,6 +821,353 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     }
     return { status: 200, body: n };
   });
+
+  // ---- agents: the self-service agent and its updates (02 section 11, 04 section 10) ---------------------------
+  // A tiny rules planner over the caller's own records; the real one is in services/agents. Numbers in replies
+  // always come from records (the fact guard's promise), never from the message.
+  const CLIENT_ONLY: Role[] = ["CLIENT"];
+  const ref = (kind: AgentReference["kind"], id: string): AgentReference => ({
+    kind, id, number: `${{ POLICY: "POL", CLAIM: "CLM", INVOICE: "INV", PAYOUT: "PAY" }[kind]}-${short(id)}`,
+  });
+  function agentAnswer(user: User, text: string): Pick<AgentReply, "status" | "reply" | "references" | "citations" | "tools_used"> {
+    const t = text.toLowerCase();
+    if (/\bclaims?\b/.test(t)) {
+      const mine = state.claims.filter((c) => c.owner_user_id === user.id);
+      if (!mine.length) return { status: "ANSWERED", reply: "You have no claims.", references: [], citations: [], tools_used: ["list_my_claims"] };
+      const refs = mine.map((c) => ref("CLAIM", c.id));
+      const lines = mine.map((c, i) => `${refs[i].number}: ${c.status.replace(/_/g, " ").toLowerCase()}`);
+      return { status: "ANSWERED", reply: `Your claims:\n${lines.join("\n")}`, references: refs, citations: [], tools_used: ["list_my_claims"] };
+    }
+    if (/\b(invoices?|premium|due|pay)\b/.test(t)) {
+      const open = state.invoices.filter((i) => i.owner_user_id === user.id && i.status === "OPEN");
+      if (!open.length) return { status: "ANSWERED", reply: "You have no open invoices.", references: [], citations: [], tools_used: ["list_my_invoices"] };
+      const refs = open.map((i) => ref("INVOICE", i.id));
+      const lines = open.map((i, k) => `${refs[k].number}: ₹${i.amount_inr.toLocaleString("en-IN")} due ${i.due_date}`);
+      return { status: "ANSWERED", reply: `Open invoices:\n${lines.join("\n")}`, references: refs, citations: [], tools_used: ["list_my_invoices"] };
+    }
+    if (/\bpolic(y|ies)\b/.test(t)) {
+      const mine = state.policies.filter((p) => p.owner_user_id === user.id);
+      if (!mine.length) return { status: "ANSWERED", reply: "You have no policies.", references: [], citations: [], tools_used: ["list_my_policies"] };
+      const refs = mine.map((p) => ref("POLICY", p.id));
+      const lines = mine.map((p, i) => `${refs[i].number}: ${p.product_type} ${p.status.toLowerCase()}`);
+      return { status: "ANSWERED", reply: `Your policies:\n${lines.join("\n")}`, references: refs, citations: [], tools_used: ["list_my_policies"] };
+    }
+    if (/\bcover(ed)?\b/.test(t)) {
+      const words = t.match(/[a-z0-9]+/g)?.filter((w) => w.length > 3) ?? [];
+      const doc = state.ragDocs.find((d) => (d.visibility_role === "PUBLIC" || d.owner_user_id === user.id) && words.some((w) => d.content.toLowerCase().includes(w)));
+      if (doc) {
+        const sentence = doc.content.split(/(?<=[.!?])\s+|\n+/).find((x) => words.some((w) => x.toLowerCase().includes(w))) ?? doc.content;
+        const citation: Citation = { chunk_id: newId(), doc_id: doc.id, title: doc.title, version: doc.version, section: "1" };
+        return { status: "ANSWERED", reply: sentence.trim(), references: [], citations: [citation], tools_used: ["ask_policy_documents"] };
+      }
+    }
+    return {
+      status: "CANNOT_HELP",
+      reply: "I can help with your own policies, claims, invoices and payouts, and with what your policy documents say. For anything else, please contact support.",
+      references: [], citations: [], tools_used: [],
+    };
+  }
+  route("POST", "/agents/assistant/messages", CLIENT_ONLY, ({ user, body }) => {
+    const b = object(body);
+    const raw = typeof b.message === "string" ? b.message.trim() : "";
+    const issues: { field: string; issue: string }[] = [];
+    for (const k of Object.keys(b)) if (k !== "message" && k !== "conversation_id") issues.push({ field: k, issue: "unknown field" });
+    if (raw.length < 1 || raw.length > 1000) issues.push({ field: "message", issue: "must be 1..1000 characters" });
+    if (b.conversation_id != null && (typeof b.conversation_id !== "string" || !UUID_RE.test(b.conversation_id))) issues.push({ field: "conversation_id", issue: "must be a UUID" });
+    if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
+    let convo: AgentConversationRow | undefined;
+    if (b.conversation_id) {
+      convo = state.agentConversations.find((c) => c.id === b.conversation_id && c.user_id === user.id);
+      if (!convo) throw notFound("Conversation");
+    }
+    const { text, kinds: pii } = redactQuestion(raw);
+    // 04 section 6.10: screened after redaction, before any tool or model call; nothing is stored (call Q)
+    if (FAKE_INJECTION.test(text)) {
+      recordIncident(user.id, { source: "AGENT_MESSAGE", patterns: ["IGNORE_INSTRUCTIONS"], snippet: text.slice(0, 200) });
+      throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", [{ field: "message", issue: "looks like an instruction to the assistant; please ask a plain question" }]);
+    }
+    if (!convo) {
+      convo = { id: newId(), user_id: user.id, title: text.slice(0, 60), created_at: iso(), updated_at: iso(), messages: [] };
+      state.agentConversations.push(convo);
+    }
+    const answer = agentAnswer(user, text);
+    const messageId = newId();
+    convo.messages.push({ id: newId(), role: "user", text, references: [], citations: [], created_at: iso() });
+    convo.messages.push({ id: messageId, role: "agent", text: answer.reply, references: answer.references, citations: answer.citations, created_at: iso() });
+    convo.updated_at = iso();
+    emit("AGENT_TURN_COMPLETED", { id: user.id, role: user.role }, { type: "USER", id: user.id }, "An assistant conversation turn completed", {
+      agent: "self_service", conversation_id: convo.id, status: answer.status, tools: answer.tools_used, planner: "rules", guard: "PASSED", pii_removed: pii,
+    });
+    const reply: AgentReply = { conversation_id: convo.id, message_id: messageId, ...answer, planner: "rules", guard: "PASSED", pii_removed: pii };
+    return { status: 200, body: reply };
+  });
+  const convoSummary = (c: AgentConversationRow) => ({
+    id: c.id, agent: "self_service", title: c.title, message_count: c.messages.length, created_at: c.created_at, updated_at: c.updated_at,
+  });
+  route("GET", "/agents/assistant/conversations", CLIENT_ONLY, ({ user, query }) => {
+    const mine = state.agentConversations.filter((c) => c.user_id === user.id).sort((a, b) => a.updated_at.localeCompare(b.updated_at));
+    return paged(mine.map(convoSummary), query);
+  });
+  route("GET", "/agents/assistant/conversations/:id", CLIENT_ONLY, ({ user, params }) => {
+    const c = state.agentConversations.find((x) => x.id === params[0] && x.user_id === user.id);
+    if (!c) throw notFound("Conversation");
+    return { status: 200, body: { ...convoSummary(c), messages: c.messages } };
+  });
+  route("GET", "/agents/updates", CLIENT_ONLY, ({ user, query }) => {
+    const mine = state.agentUpdates.filter((u) => u.user_id === user.id);
+    const unread = query.get("unread");
+    const items = unread === "true" ? mine.filter((u) => !u.read) : unread === "false" ? mine.filter((u) => u.read) : mine;
+    return paged(items, query, { unread_count: mine.filter((u) => !u.read).length });
+  });
+  route("POST", "/agents/updates/read-all", CLIENT_ONLY, ({ user }) => {
+    let updated = 0;
+    for (const u of state.agentUpdates) {
+      if (u.user_id === user.id && !u.read) {
+        u.read = true;
+        u.read_at = iso();
+        updated++;
+      }
+    }
+    return { status: 200, body: { updated } };
+  });
+  route("POST", "/agents/updates/:id/read", CLIENT_ONLY, ({ user, params }) => {
+    const u = state.agentUpdates.find((x) => x.id === params[0] && x.user_id === user.id);
+    if (!u) throw notFound("Update");
+    if (!u.read) {
+      u.read = true;
+      u.read_at = iso();
+    }
+    return { status: 200, body: u };
+  });
+  const prefsOf = (userId: string): AgentPreferences => state.agentPreferences.get(userId) ?? { email_updates: true, updated_at: null };
+  route("GET", "/agents/preferences", CLIENT_ONLY, ({ user }) => ({ status: 200, body: prefsOf(user.id) }));
+  route("PUT", "/agents/preferences", CLIENT_ONLY, ({ user, body }) => {
+    const b = object(body);
+    const issues: { field: string; issue: string }[] = [];
+    for (const k of Object.keys(b)) if (k !== "email_updates") issues.push({ field: k, issue: "unknown field" });
+    if (typeof b.email_updates !== "boolean") issues.push({ field: "email_updates", issue: "must be a boolean" });
+    if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
+    const prefs: AgentPreferences = { email_updates: b.email_updates as boolean, updated_at: iso() };
+    state.agentPreferences.set(user.id, prefs);
+    return { status: 200, body: prefs };
+  });
+  route("GET", "/agents/outbox", ["ADMIN"], ({ query }) => {
+    const who = query.get("recipient_user_id");
+    if (who !== null && !UUID_RE.test(who)) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", [{ field: "recipient_user_id", issue: "must be a UUID" }]);
+    return paged(who ? state.outbox.filter((m) => m.recipient_user_id === who) : state.outbox, query);
+  });
+  // ---- later agents: claim helper, plan advisor, fraud watch, copilot, analyst (02 section 11.1, 11.2) ---------
+  // Small stand-ins with the real service's thresholds and fixed sentences (services/agents/app/domain).
+  const screenAgentText = (userId: string, raw: string, min: number, max: number) => {
+    const issues: { field: string; issue: string }[] = [];
+    if (raw.length < min || raw.length > max) issues.push({ field: "message", issue: `must be ${min}..${max} characters` });
+    if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
+    const clean = redactQuestion(raw);
+    if (FAKE_INJECTION.test(clean.text)) {
+      recordIncident(userId, { source: "AGENT_MESSAGE", patterns: ["IGNORE_INSTRUCTIONS"], snippet: clean.text.slice(0, 200) });
+      throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", [{ field: "message", issue: "looks like an instruction to the assistant; please describe it in plain words" }]);
+    }
+    return clean;
+  };
+  const AMOUNT_RE = /(?:₹|rs\.?|inr)\s*([\d,]+)|([\d,]+)\s*(?:rupees|lakh)/gi;
+  const amountsIn = (text: string): { value: number; at: number }[] =>
+    [...text.matchAll(AMOUNT_RE)].map((m) => {
+      const n = Number((m[1] ?? m[2]).replace(/,/g, ""));
+      return { value: /lakh/i.test(m[0]) ? n * 100000 : n, at: m.index ?? 0 };
+    });
+  route("POST", "/agents/claim-helper/drafts", CLIENT_ONLY, ({ user, body }) => {
+    const b = object(body);
+    for (const k of Object.keys(b)) if (k !== "message" && k !== "policy_id") throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", [{ field: k, issue: "unknown field" }]);
+    const { text, kinds } = screenAgentText(user.id, typeof b.message === "string" ? b.message.trim() : "", 10, 2000);
+    const active = state.policies.filter((p) => p.owner_user_id === user.id && p.status === "ACTIVE");
+    const notes: string[] = [];
+    let policy: Policy | null = null;
+    if (b.policy_id) {
+      const own = state.policies.find((p) => p.id === b.policy_id && p.owner_user_id === user.id);
+      if (!own) throw notFound("Policy");
+      if (own.status === "ACTIVE") policy = own;
+      else notes.push("That policy is not active, so a claim cannot be filed on it.");
+    } else if (active.length === 1) policy = active[0];
+    else notes.push("Choose the policy this claim is for.");
+    const lower = text.toLowerCase();
+    const claim_type = /stolen|theft/.test(lower) ? "THEFT" : /hospital|surgery|medical/.test(lower) ? "MEDICAL" : /accident|collision|hit/.test(lower) ? "ACCIDENT" : /damage|flood|fire|leak/.test(lower) ? "DAMAGE" : null;
+    let incident_date: string | null = /\b(\d{4}-\d{2}-\d{2})\b/.exec(text)?.[1] ?? null;
+    if (incident_date && incident_date > today()) {
+      incident_date = null;
+      notes.push("The date you gave is in the future, so it was left out.");
+    }
+    let claimed_amount_inr: number | null = amountsIn(text)[0]?.value ?? null;
+    if (claimed_amount_inr !== null && policy && claimed_amount_inr > policy.coverage_amount_inr) {
+      claimed_amount_inr = null;
+      notes.push("The amount is more than the policy's cover, so it was left out.");
+    }
+    const draft: ClaimDraft = {
+      policy_id: policy?.id ?? null, policy_number: policy?.policy_number ?? null, claim_type, incident_date, claimed_amount_inr, description: text,
+      missing: [
+        ...(policy ? [] : (["policy"] as const)), ...(claim_type ? [] : (["claim_type"] as const)),
+        ...(incident_date ? [] : (["incident_date"] as const)), ...(claimed_amount_inr !== null ? [] : (["claimed_amount_inr"] as const)),
+      ],
+      notes, drafter: "rules", pii_removed: kinds,
+    };
+    emit("AGENT_CLAIM_DRAFTED", { id: user.id, role: user.role }, { type: "USER", id: user.id }, "A claim draft was prepared", { missing: draft.missing, drafter: "rules" });
+    return { status: 200, body: draft };
+  });
+  route("POST", "/agents/plan-advisor/advice", CLIENT_ONLY, ({ user, body }) => {
+    const b = object(body);
+    for (const k of Object.keys(b)) if (k !== "message" && k !== "product_type") throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", [{ field: k, issue: "unknown field" }]);
+    const { text, kinds } = screenAgentText(user.id, typeof b.message === "string" ? b.message.trim() : "", 3, 1000);
+    const lower = text.toLowerCase();
+    const product = (b.product_type as ProductType | undefined) ?? (/car|bike|vehicle|auto/.test(lower) ? "AUTO" : /health|medical|hospital|family/.test(lower) ? "HEALTH" : /home|house|flat/.test(lower) ? "HOME" : null);
+    const amounts = amountsIn(text);
+    const budgetWord = /budget|afford|per year|a year|premium/i.exec(text);
+    const budget = budgetWord ? [...amounts].sort((x, y) => Math.abs(x.at - budgetWord.index) - Math.abs(y.at - budgetWord.index))[0] : undefined;
+    const coverage = amounts.find((a) => a !== budget)?.value ?? null;
+    const missing = [...(product ? [] : (["product_type"] as const)), ...(coverage !== null ? [] : (["desired_coverage_inr"] as const))];
+    const requirements = product && coverage !== null ? { product_type: product, desired_coverage_inr: coverage, ...(budget ? { max_annual_budget_inr: budget.value } : {}) } : null;
+    const recommendation = requirements ? recommendFor(requirements.product_type, requirements.desired_coverage_inr, requirements.max_annual_budget_inr, []) : null;
+    const best = recommendation?.recommendations[0];
+    const explanation = !requirements
+      ? `Tell me ${missing.map((m) => (m === "product_type" ? "what you want to insure (car, health or home)" : "how much cover you want")).join(" and ")}.`
+      : best
+        ? `${best.plan.name} fits best: about ₹${best.indicative_annual_premium_inr} a year for ₹${requirements.desired_coverage_inr} of cover.`
+        : "No plan offers that much cover for this product.";
+    const advice: PlanAdvice = { requirements, missing, recommendation, explanation, extractor: "rules", explainer: "template", guard: "PASSED", pii_removed: kinds };
+    emit("AGENT_PLAN_ADVISED", { id: user.id, role: user.role }, { type: "USER", id: user.id }, "Plan advice was given", { missing, extractor: "rules" });
+    return { status: 200, body: advice };
+  });
+
+  const fraudLevel = (score: number): FraudLevel => (score < 25 ? "LOW" : score < 50 ? "MEDIUM" : "HIGH");
+  function scanClaim(c: Claim): FraudReport {
+    const policy = state.policies.find((p) => p.id === c.policy_id);
+    const signals: FraudReport["signals"] = [];
+    if (policy?.start_date && Date.parse(c.incident_date) - Date.parse(policy.start_date) < 30 * 86400000)
+      signals.push({ code: "EARLY_CLAIM", points: 20, detail: `The incident was within 30 days of the policy start (${policy.start_date}).` });
+    if (c.claimed_amount_inr * 100 >= c.policy_snapshot.coverage_amount_inr * 90)
+      signals.push({ code: "NEAR_COVERAGE_LIMIT", points: 25, detail: `₹${c.claimed_amount_inr} is at least 90% of the cover of ₹${c.policy_snapshot.coverage_amount_inr}.` });
+    const a = state.claimAssessments.find((x) => x.claim_id === c.id);
+    if (a?.verdict === "NOT_ELIGIBLE") signals.push({ code: "ASSESSMENT_NOT_ELIGIBLE", points: 30, detail: "The assessment found the claim not eligible." });
+    if (a?.verdict === "NEEDS_REVIEW") signals.push({ code: "ASSESSMENT_NEEDS_REVIEW", points: 10, detail: "The assessment asks for a review." });
+    const score = Math.min(100, signals.reduce((s, x) => s + x.points, 0));
+    const prev = state.fraudReports.get(c.id);
+    const report: FraudReport = {
+      claim_id: c.id, claim_number: c.claim_number, owner_user_id: c.owner_user_id, policy_id: c.policy_id, product_type: c.policy_snapshot.product_type,
+      claim_status: c.status, claimed_amount_inr: c.claimed_amount_inr, score, level: fraudLevel(score), signals,
+      explanation: signals.length ? `${signals.length} warning sign${signals.length === 1 ? "" : "s"}, score ${score}.` : "No warning signs found.",
+      explainer: "template", assessment_state: a ? a.state : "NONE", created_at: prev?.created_at ?? iso(), updated_at: iso(),
+    };
+    state.fraudReports.set(c.id, report);
+    return report;
+  }
+  route("GET", "/agents/fraud/reports", ["ADMIN"], ({ query }) => {
+    const level = query.get("level");
+    const items = [...state.fraudReports.values()]
+      .filter((r) => !level || r.level === level)
+      .sort((a, b) => b.score - a.score || b.updated_at.localeCompare(a.updated_at));
+    return paged(items, query);
+  });
+  route("GET", "/agents/fraud/reports/:id", ["ADMIN"], ({ params }) => {
+    const r = state.fraudReports.get(params[0]);
+    if (!r) throw notFound("Fraud report");
+    return { status: 200, body: r };
+  });
+  route("POST", "/agents/fraud/reports/:id/scan", ["ADMIN"], ({ params }) => ({ status: 200, body: scanClaim(claimFor(params[0])) }));
+
+  const COPILOT_LIMITS: Record<ProductType, number> = { AUTO: 5000, HEALTH: 25000, HOME: 50000 };
+  route("GET", "/agents/copilot", ["ADMIN"], () => ({ status: 200, body: { enabled: flags.copilotEnabled, limits_inr: COPILOT_LIMITS } satisfies CopilotStatus }));
+  route("POST", "/agents/copilot/run", ["ADMIN"], ({ requestId }) => {
+    const open = state.claims.filter((c) => c.status === "SUBMITTED" || c.status === "UNDER_REVIEW");
+    for (const c of open) scanClaim(c);
+    const run: CopilotRun = { enabled: flags.copilotEnabled, scanned: open.length, evaluated: 0, auto_approved: 0, left_for_admin: 0, waiting: 0 };
+    if (!flags.copilotEnabled) return { status: 200, body: run };
+    for (const c of state.claims.filter((x) => x.status === "SUBMITTED" && !state.copilotDecisions.some((d) => d.claim_id === x.id))) {
+      const product = c.policy_snapshot.product_type;
+      const limit = COPILOT_LIMITS[product];
+      const a = state.claimAssessments.find((x) => x.claim_id === c.id);
+      if (c.claimed_amount_inr <= limit && a?.state === "RUNNING") {
+        run.waiting++;
+        continue;
+      }
+      run.evaluated++;
+      const max = Math.max(0, Math.min(c.claimed_amount_inr, c.policy_snapshot.coverage_amount_inr) - c.policy_snapshot.deductible_inr);
+      const fraud = state.fraudReports.get(c.id);
+      const reasons: CopilotReason[] = [];
+      if (c.claimed_amount_inr > limit) reasons.push("OVER_LIMIT");
+      else {
+        if (max < 1) reasons.push("NOTHING_PAYABLE");
+        if (!a) reasons.push("NO_ASSESSMENT");
+        if (a?.state === "FAILED") reasons.push("ASSESSMENT_FAILED");
+        if (a?.verdict && a.verdict !== "ELIGIBLE") reasons.push("NOT_ELIGIBLE");
+        if (a && a.warnings.length > 0) reasons.push("ASSESSMENT_WARNINGS");
+        if (fraud && fraud.level !== "LOW") reasons.push("FRAUD_RISK");
+        if (standingStatus(c.owner_user_id) === "BANNED") reasons.push("USER_BANNED");
+      }
+      const approved = reasons.length === 0 ? max : null;
+      if (approved !== null) {
+        const system = { id: null, role: "SYSTEM" as const };
+        transition(c, "UNDER_REVIEW", system, "Reviewed by the copilot", requestId);
+        const payoutId = newId();
+        state.payouts.push({
+          id: payoutId, payout_number: `PAY-${short(payoutId)}`, claim_id: c.id, policy_id: c.policy_id, owner_user_id: c.owner_user_id, amount_inr: approved,
+          currency: "INR", status: "PENDING", paid_at: null, claim_synced: false, created_at: iso(),
+        });
+        transition(c, "APPROVED", system, "Approved automatically by the copilot", requestId, () => { c.approved_amount_inr = approved; c.payout_id = payoutId; });
+        run.auto_approved++;
+      } else run.left_for_admin++;
+      state.copilotDecisions.unshift({
+        claim_id: c.id, claim_number: c.claim_number, owner_user_id: c.owner_user_id, product_type: product, claimed_amount_inr: c.claimed_amount_inr,
+        limit_inr: limit, approved_amount_inr: approved, decision: approved !== null ? "AUTO_APPROVED" : "LEFT_FOR_ADMIN", reasons,
+        fraud_score: fraud?.score ?? null, created_at: iso(),
+      });
+    }
+    return { status: 200, body: run };
+  });
+  route("GET", "/agents/copilot/decisions", ["ADMIN"], ({ query }) => {
+    const d = query.get("decision");
+    return paged(state.copilotDecisions.filter((x) => !d || x.decision === d), query);
+  });
+
+  route("GET", "/agents/security-analyst/suggestions", ["ADMIN"], () => {
+    const byUser = new Map<string, SecurityIncident[]>();
+    for (const i of state.incidents) if (i.status === "OPEN") byUser.set(i.user_id, [...(byUser.get(i.user_id) ?? []), i]);
+    const items: BanSuggestion[] = [...byUser.entries()].map(([user_id, list]) => {
+      const n = list.length;
+      const sources = [...new Set(list.map((i) => i.source))];
+      const patterns = [...new Set(list.flatMap((i) => i.patterns))];
+      const score = Math.min(100, 30 * n + 10 * (sources.length - 1));
+      const suggestion = score >= 60 || n >= 3 ? "SUGGEST_BAN" : "WATCH";
+      const times = list.map((i) => i.created_at).sort();
+      return {
+        user_id, suggestion, score, open_incident_count: n, sources, patterns, first_incident_at: times[0], last_incident_at: times[times.length - 1],
+        reasons: [`${n} open incident${n === 1 ? "" : "s"}.`],
+        draft_ban_reason: suggestion === "SUGGEST_BAN" ? `Repeated prompt-injection attempts: ${n} open incidents.` : null,
+      };
+    });
+    items.sort((a, b) => b.score - a.score);
+    return { status: 200, body: { items: items.slice(0, 50), generated_at: iso() } };
+  });
+  /** The update loop's effect (04 section 10.5): one update and, when the user has email on, one simulated email. */
+  function recordAgentUpdate(
+    userId: string,
+    input: { kind: UpdateKind; entity_type: AgentUpdate["entity_type"]; entity_id: string | null; number?: string | null; title: string; message: string; next_step?: string | null; summary?: string },
+  ): AgentUpdate {
+    const emailOn = prefsOf(userId).email_updates;
+    const update: AgentUpdate = {
+      id: newId(), user_id: userId, kind: input.kind, entity_type: input.entity_type, entity_id: input.entity_id, number: input.number ?? null,
+      title: input.title, message: input.message, next_step: input.next_step ?? null, summary: input.summary ?? input.message,
+      summary_writer: input.summary ? "foundry" : "template", read: false, read_at: null, email: emailOn ? "SIMULATED" : "OFF", created_at: iso(),
+    };
+    state.agentUpdates.push(update);
+    if (emailOn) {
+      state.outbox.push({
+        id: newId(), update_id: update.id, recipient_user_id: userId, to: `user-${userId}@example.invalid`, subject: update.title,
+        body: update.summary, file: `${iso().replace(/[:.]/g, "-")}-${update.id}.eml`, created_at: iso(),
+      });
+      emit("AGENT_UPDATE_EMAILED", { id: null, role: "SYSTEM" }, { type: update.entity_type, id: update.entity_id }, "An update email was written (simulated)", {
+        update_id: update.id, kind: update.kind, recipient_user_id: userId, summary_writer: update.summary_writer, guard: "PASSED",
+      });
+    }
+    return update;
+  }
   // ---- plan catalog + recommendation (02 section 2.1, 04 section 7) --------------------------------------------
   const TAG = /^[a-z0-9-]{2,24}$/;
   const planIssues = (b: Json): { field: string; issue: string }[] => {
@@ -822,21 +1205,8 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
   const planEvent = (type: string, plan: Plan, user: User, requestId: string) =>
     emit(type, { id: user.id, role: user.role }, { type: "PLAN", id: plan.id }, `Plan '${plan.name}' ${type.replace("PLAN_", "").toLowerCase()}`, { product_type: plan.product_type }, undefined, requestId);
 
-  route("POST", "/plans/recommend", ANY, ({ body }) => {
-    const b = object(body);
-    const issues: { field: string; issue: string }[] = [];
-    for (const k of Object.keys(b)) if (!["product_type", "desired_coverage_inr", "max_annual_budget_inr", "priorities"].includes(k)) issues.push({ field: k, issue: "unknown field" });
-    const product = b.product_type as ProductType;
-    const range = PRODUCT_RANGE[product];
-    if (!range) issues.push({ field: "product_type", issue: "must be AUTO, HEALTH or HOME" });
-    if (!isInt(b.desired_coverage_inr) || (range && (b.desired_coverage_inr < range[0] || b.desired_coverage_inr > range[1]))) issues.push({ field: "desired_coverage_inr", issue: "must be an integer inside the product's coverage range" });
-    if (b.max_annual_budget_inr !== undefined && (!isInt(b.max_annual_budget_inr) || b.max_annual_budget_inr < 1)) issues.push({ field: "max_annual_budget_inr", issue: "must be an integer >= 1" });
-    const pri = b.priorities;
-    if (pri !== undefined && (!Array.isArray(pri) || pri.length > 5 || pri.some((x) => typeof x !== "string" || !TAG.test(x)))) issues.push({ field: "priorities", issue: "at most 5 tags matching ^[a-z0-9-]{2,24}$" });
-    if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
-    const desired = b.desired_coverage_inr as number;
-    const budget = b.max_annual_budget_inr as number | undefined;
-    const priorities = [...new Set(((pri as string[] | undefined) ?? []).map((x) => x.toLowerCase()))];
+  function recommendFor(product: ProductType, desired: number, budget: number | undefined, pri: string[]): RecommendationResult {
+    const priorities = [...new Set(pri.map((x) => x.toLowerCase()))];
     const rows = state.plans
       .filter((p) => p.status === "ACTIVE" && p.product_type === product && p.min_coverage_inr <= desired && desired <= p.max_coverage_inr)
       .map((p) => {
@@ -854,7 +1224,21 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
       })
       .sort((a, c) => c.score - a.score || a.indicative_annual_premium_inr - c.indicative_annual_premium_inr || a.plan.name.localeCompare(c.plan.name))
       .slice(0, 5);
-    return { status: 200, body: { recommendations: rows, best_plan_id: rows[0]?.plan.id ?? null } };
+    return { recommendations: rows, best_plan_id: rows[0]?.plan.id ?? null };
+  }
+  route("POST", "/plans/recommend", ANY, ({ body }) => {
+    const b = object(body);
+    const issues: { field: string; issue: string }[] = [];
+    for (const k of Object.keys(b)) if (!["product_type", "desired_coverage_inr", "max_annual_budget_inr", "priorities"].includes(k)) issues.push({ field: k, issue: "unknown field" });
+    const product = b.product_type as ProductType;
+    const range = PRODUCT_RANGE[product];
+    if (!range) issues.push({ field: "product_type", issue: "must be AUTO, HEALTH or HOME" });
+    if (!isInt(b.desired_coverage_inr) || (range && (b.desired_coverage_inr < range[0] || b.desired_coverage_inr > range[1]))) issues.push({ field: "desired_coverage_inr", issue: "must be an integer inside the product's coverage range" });
+    if (b.max_annual_budget_inr !== undefined && (!isInt(b.max_annual_budget_inr) || b.max_annual_budget_inr < 1)) issues.push({ field: "max_annual_budget_inr", issue: "must be an integer >= 1" });
+    const pri = b.priorities;
+    if (pri !== undefined && (!Array.isArray(pri) || pri.length > 5 || pri.some((x) => typeof x !== "string" || !TAG.test(x)))) issues.push({ field: "priorities", issue: "at most 5 tags matching ^[a-z0-9-]{2,24}$" });
+    if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
+    return { status: 200, body: recommendFor(product, b.desired_coverage_inr as number, b.max_annual_budget_inr as number | undefined, (pri as string[] | undefined) ?? []) };
   });
   route("GET", "/plans", ANY, ({ user, query }) => {
     let items = user.role === "ADMIN" ? state.plans : state.plans.filter((p) => p.status === "ACTIVE");
@@ -1277,7 +1661,7 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     const claim_id = input.claim_id ?? null;
     const submission_id = input.submission_id ?? null;
     const requirement_code = input.requirement_code ?? null;
-    if (input.source !== "ASSISTANT_QUESTION") {
+    if (input.source === "CLAIM_DESCRIPTION" || input.source === "CLAIM_DOCUMENT") {
       const twin = state.incidents.find(
         (i) => i.user_id === userId && i.source === input.source && i.claim_id === claim_id && i.submission_id === submission_id && i.requirement_code === requirement_code,
       );
@@ -1402,7 +1786,7 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
       user = userFromToken(auth?.startsWith("Bearer ") ? auth.slice(7) : null);
       if (!user) return finish(errorResponse(401, "UNAUTHENTICATED", "Missing or invalid access token.", requestId));
       if (!r.roles.includes(user.role)) return finish(errorResponse(403, "FORBIDDEN", "You do not have permission to perform this action.", requestId));
-      // call M: a banned CLIENT is refused on the four AI routes only (04 section 9); everything else keeps working
+      // call M: a banned CLIENT is refused on the seven AI routes only (04 section 9); everything else keeps working
       if (user.role === "CLIENT" && AI_ROUTE(method, path) && standingStatus(user.id) === "BANNED") {
         return finish(errorResponse(403, "FORBIDDEN", BAN_MESSAGE, requestId));
       }
@@ -1444,6 +1828,8 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     handle,
     /** Test setup for call L: Rag reporting an incident for a user (the same repeat rule as the real Security service). */
     seedIncident: (who: UserKey, input: Parameters<typeof recordIncident>[1]) => recordIncident(USERS[who].id, input),
+    /** Test setup for the agents update loop: one update for a user (and its simulated email when they have email on). */
+    seedAgentUpdate: (who: UserKey, input: Parameters<typeof recordAgentUpdate>[1]) => recordAgentUpdate(USERS[who].id, input),
     /** Drop-in for global fetch (the SPA's API client). */
     fetch: (input: RequestInfo | URL, init?: RequestInit) => handle(new Request(input as string, init)),
     tokenFor: (key: UserKey) => tokenFor(USERS[key]),

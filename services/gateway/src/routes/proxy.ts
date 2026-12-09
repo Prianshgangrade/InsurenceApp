@@ -10,6 +10,8 @@ export interface ProxyDeps {
   services: Record<ProxyTarget, string>;
   internalApiKey: string;
   timeoutMs: number;
+  /** Per-target overrides of `timeoutMs` (agents: 30 s, 01 section 3). */
+  targetTimeoutsMs?: Partial<Record<ProxyTarget, number>>;
   logger: Logger;
 }
 
@@ -24,7 +26,7 @@ export function proxyHandler(deps: ProxyDeps): RequestHandler {
       res,
       { baseUrl: deps.services[service], pathAndQuery: `${l.servicePath}${l.query ?? ""}` },
       {
-        timeoutMs: deps.timeoutMs,
+        timeoutMs: deps.targetTimeoutsMs?.[service] ?? deps.timeoutMs,
         inject: {
           "x-user-id": l.user.id,
           "x-user-role": l.user.role,

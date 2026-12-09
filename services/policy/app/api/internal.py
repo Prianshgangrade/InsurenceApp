@@ -2,6 +2,7 @@
 
 - GET  /internal/policies/{id}/coverage?incident_date=YYYY-MM-DD   (call D, from Claims)
 - POST /internal/policies/{id}/activate {invoice_id, paid_at}       (call C, from Billing; idempotent)
+- GET  /internal/policies/expiring?end_on_or_before=YYYY-MM-DD       (call S, from Agents: renewal reminders)
 """
 
 from typing import Annotated, Any
@@ -18,6 +19,27 @@ from app.schemas import ActivateIn, parse_body
 
 router = APIRouter()
 PolicyId = Annotated[str, Path(pattern=UUID_PATTERN)]
+
+
+@router.get("/internal/policies/expiring")
+def expiring(end_on_or_before: Annotated[str, Query()], repo: Repo, clock: Clock) -> dict[str, Any]:
+    try:
+        until = parse_date(end_on_or_before)
+    except ValueError:
+        raise validation_error([{"field": "end_on_or_before", "issue": "must be a valid date YYYY-MM-DD"}]) from None
+    with repo.transaction() as tx:
+        rows = tx.list_expiring_policies(utc_date(clock()), until, 500)
+    return {
+        "items": [
+            {
+                "policy_id": str(r["id"]),
+                "owner_user_id": str(r["owner_user_id"]),
+                "product_type": r["product_type"],
+                "end_date": r["end_date"].isoformat(),
+            }
+            for r in rows
+        ]
+    }
 
 
 @router.get("/internal/policies/{policy_id}/coverage")

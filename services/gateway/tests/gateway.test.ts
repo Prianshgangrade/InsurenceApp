@@ -1,4 +1,4 @@
-// One focused test per feature id (GWY-001..020). Downstreams are tiny HTTP servers on ephemeral ports.
+// One focused test per feature id (GWY-001..021). Downstreams are tiny HTTP servers on ephemeral ports.
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -251,8 +251,8 @@ describe("gateway", () => {
       ["POST", "/plans", false, true], ["PUT", "/plans/x", false, true], ["POST", "/plans/x/archive", false, true],
       ["POST", "/plans/x/restore", false, true],
     ];
-    // rag / profile / security routes are covered by GWY-015 / GWY-017 / GWY-019 (this matrix proxies to the five original fakes only)
-    expect(ROUTE_TABLE.filter((r) => !["rag", "profile", "security"].includes(r.target)).length).toBe(matrix.length + 1); // + public POST /auth/login
+    // rag / profile / security / agents routes are covered by GWY-015 / GWY-017 / GWY-019 / GWY-021 (this matrix proxies to the five original fakes only)
+    expect(ROUTE_TABLE.filter((r) => !["rag", "profile", "security", "agents"].includes(r.target)).length).toBe(matrix.length + 1); // + public POST /auth/login
     for (const s of svcNames) fakes[s].respond = (_r, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end("{}"); };
     const a = app({ healthTimeoutMs: 500 });
     for (const [method, path, client, admin] of matrix) {
@@ -627,6 +627,111 @@ describe("gateway", () => {
       }
     } finally {
       await Promise.all([sec.close(), rag.close()]);
+    }
+  });
+
+  it("GWY-021: /agents routes go to the agents service: CLIENT-only agent + updates, ADMIN-only outbox, ban check on messages, 30 s timeout, 502 when down", async () => {
+    const agents = await fake("agents");
+    const sec = await fake("security");
+    try {
+      let status = "ACTIVE";
+      sec.respond = (_r, res) => sendJson(res, 200, standingBody(status));
+      const mk = (over: Partial<Config> = {}, agentsUrl = agents.url) =>
+        createApp({ config: config({ services: { ...config().services, agents: agentsUrl, security: sec.url }, ...over }), users, notify: recorder().client, logger: silentLogger });
+      const a = mk();
+      expect(loadConfig({ JWT_SECRET: SECRET, INTERNAL_API_KEY: KEY }).services.agents).toBe("http://localhost:8009");
+      expect(loadConfig({ JWT_SECRET: SECRET, INTERNAL_API_KEY: KEY }).agentsProxyTimeoutMs).toBe(30_000);
+      const ID = "33333333-3333-4333-8333-333333333333";
+      const matrix: [string, string, boolean, boolean][] = [
+        ["POST", "/agents/assistant/messages", true, false],
+        ["GET", "/agents/assistant/conversations", true, false],
+        ["GET", `/agents/assistant/conversations/${ID}`, true, false],
+        ["GET", "/agents/updates?unread=true&page=2", true, false],
+        ["POST", "/agents/updates/read-all", true, false],
+        ["POST", `/agents/updates/${ID}/read`, true, false],
+        ["GET", "/agents/preferences", true, false],
+        ["PUT", "/agents/preferences", true, false],
+        ["GET", `/agents/outbox?recipient_user_id=${ALICE.id}`, false, true],
+      ];
+      for (const [method, path, client, admin] of matrix) {
+        for (const [user, allowed] of [[ALICE, client], [ADMIN, admin]] as const) {
+          const before = agents.reqs.length;
+          const m = method === "GET" ? "get" : method === "PUT" ? "put" : "post";
+          const r = await request(a)[m](`/api/v1${path}`).auth(tok(user), { type: "bearer" }).send(method === "GET" ? undefined : { message: "hi" });
+          if (allowed) {
+            expect(r.status, `${user.role} ${method} ${path}`).toBe(200);
+            const seen = agents.reqs.at(-1)!;
+            expect([seen.method, seen.url]).toEqual([method, path]);
+            expect([seen.headers["x-user-id"], seen.headers["x-user-role"], seen.headers["x-internal-key"]]).toEqual([user.id, user.role, KEY]);
+          } else {
+            expect([r.status, r.body.error.code], `${user.role} ${method} ${path}`).toEqual([403, "FORBIDDEN"]);
+            expect(agents.reqs).toHaveLength(before);
+          }
+        }
+      }
+      // ban check: only on the message route
+      status = "BANNED";
+      const secBefore = sec.reqs.length;
+      const banned = await request(a).post("/api/v1/agents/assistant/messages").auth(tok(ALICE), { type: "bearer" }).send({ message: "hi" });
+      expect([banned.status, banned.body.error.code]).toEqual([403, "FORBIDDEN"]);
+      const updates = await request(a).get("/api/v1/agents/updates").auth(tok(ALICE), { type: "bearer" });
+      expect(updates.status).toBe(200);
+      expect(sec.reqs).toHaveLength(secBefore + 1);
+      // the agents timeout is its own (a 10 s proxy timeout does not apply)
+      agents.respond = (_r, res) => void setTimeout(() => sendJson(res, 200, "{}"), 400);
+      const slowOk = await request(mk({ proxyTimeoutMs: 100, agentsProxyTimeoutMs: 2_000 })).get("/api/v1/agents/updates").auth(tok(ALICE), { type: "bearer" });
+      expect(slowOk.status).toBe(200);
+      const slowFail = await request(mk({ proxyTimeoutMs: 2_000, agentsProxyTimeoutMs: 100 })).get("/api/v1/agents/updates").auth(tok(ALICE), { type: "bearer" });
+      expect([slowFail.status, slowFail.body.error.code]).toEqual([504, "UPSTREAM_TIMEOUT"]);
+      const down = await request(mk({}, "http://127.0.0.1:1")).get("/api/v1/agents/updates").auth(tok(ALICE), { type: "bearer" });
+      expect([down.status, down.body.error.code]).toEqual([502, "UPSTREAM_UNAVAILABLE"]);
+    } finally {
+      await Promise.all([agents.close(), sec.close()]);
+    }
+  });
+
+  it("GWY-022: the later agents: CLIENT claim helper + plan advisor (ban-checked), ADMIN fraud / copilot / analyst", async () => {
+    const agents = await fake("agents");
+    const sec = await fake("security");
+    try {
+      let status = "ACTIVE";
+      sec.respond = (_r, res) => sendJson(res, 200, standingBody(status));
+      const a = createApp({ config: config({ services: { ...config().services, agents: agents.url, security: sec.url } }), users, notify: recorder().client, logger: silentLogger });
+      const ID = "33333333-3333-4333-8333-333333333333";
+      const matrix: [string, string, boolean, boolean][] = [
+        ["POST", "/agents/claim-helper/drafts", true, false],
+        ["POST", "/agents/plan-advisor/advice", true, false],
+        ["GET", "/agents/fraud/reports?level=HIGH", false, true],
+        ["GET", `/agents/fraud/reports/${ID}`, false, true],
+        ["POST", `/agents/fraud/reports/${ID}/scan`, false, true],
+        ["GET", "/agents/copilot", false, true],
+        ["POST", "/agents/copilot/run", false, true],
+        ["GET", "/agents/copilot/decisions?decision=AUTO_APPROVED", false, true],
+        ["GET", "/agents/security-analyst/suggestions", false, true],
+      ];
+      for (const [method, path, client, admin] of matrix) {
+        for (const [user, allowed] of [[ALICE, client], [ADMIN, admin]] as const) {
+          const before = agents.reqs.length;
+          const r = await request(a)[method === "GET" ? "get" : "post"](`/api/v1${path}`).auth(tok(user), { type: "bearer" }).send(method === "GET" ? undefined : { message: "hello there" });
+          if (allowed) {
+            expect(r.status, `${user.role} ${method} ${path}`).toBe(200);
+            const seen = agents.reqs.at(-1)!;
+            expect([seen.method, seen.url, seen.headers["x-user-id"], seen.headers["x-user-role"]]).toEqual([method, path, user.id, user.role]);
+          } else {
+            expect([r.status, r.body.error.code], `${user.role} ${method} ${path}`).toEqual([403, "FORBIDDEN"]);
+            expect(agents.reqs).toHaveLength(before);
+          }
+        }
+      }
+      status = "BANNED";
+      for (const path of ["/agents/claim-helper/drafts", "/agents/plan-advisor/advice"]) {
+        const r = await request(a).post(`/api/v1${path}`).auth(tok(ALICE), { type: "bearer" }).send({ message: "hello there" });
+        expect([r.status, r.body.error.code], path).toEqual([403, "FORBIDDEN"]);
+      }
+      const adminRun = await request(a).post("/api/v1/agents/copilot/run").auth(tok(ADMIN), { type: "bearer" }).send({});
+      expect(adminRun.status).toBe(200); // ADMINs are never ban-checked
+    } finally {
+      await Promise.all([agents.close(), sec.close()]);
     }
   });
 

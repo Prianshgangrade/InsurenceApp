@@ -96,6 +96,10 @@ class MemoryTx:
         ]
         return _slice(_newest_first(rows), page, page_size)
 
+    def list_open_invoices_due(self, due_on_or_before, limit: int) -> list[Row]:
+        rows = [r for r in self.s.invoices.values() if r["status"] == "OPEN" and r["due_date"] <= due_on_or_before]
+        return [dict(r) for r in sorted(rows, key=lambda r: (r["due_date"], r["id"]))[:limit]]
+
     # ---- payments ------------------------------------------------------------------------------------------
     def insert_payment(self, row: Row) -> None:
         assert row["invoice_id"] in self.s.invoices, "FK payments.invoice_id"

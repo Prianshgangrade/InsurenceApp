@@ -7,12 +7,13 @@ export const SERVICE_NAMES = ["policy", "claims", "underwriting", "billing", "no
 export type ServiceName = (typeof SERVICE_NAMES)[number];
 
 /** Everything the gateway can proxy to: the five health-checked services plus the RAG assistant (01 section 2, #7),
- *  profile (#8) and security (#9). `rag`, `profile` and `security` are not in SERVICE_NAMES on purpose:
+ *  profile (#8), security (#9) and agents (#10). Those four are not in SERVICE_NAMES on purpose:
  *  /system/health keeps its six-service contract (02 section 1). */
-export type ProxyTarget = ServiceName | "rag" | "profile" | "security";
+export type ProxyTarget = ServiceName | "rag" | "profile" | "security" | "agents";
 export const RAG_PORT = 8006;
 export const PROFILE_PORT = 8007;
 export const SECURITY_PORT = 8008;
+export const AGENTS_PORT = 8009;
 
 /** Default local ports (context/01 section 2); service URLs default to http://localhost:<port> (01 section 7). */
 export const SERVICE_PORTS: Readonly<Record<ServiceName, number>> = {

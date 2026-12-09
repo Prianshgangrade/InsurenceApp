@@ -24,7 +24,7 @@ type ApiError = { error: { code: string; message: string;
 interface Health { service: string; status: "UP" | "DOWN"; version: "1.0.0"; time: ISODateTime;
                    checks: Record<string, "UP" | "DOWN"> }
 // GET /health -> 200 when UP, 503 when DOWN. checks keys: policy/billing {postgres}, claims/notify {mongo},
-// underwriting {redis}, rag {store}, profile {store}, security {store}, gateway {} . Body is NOT wrapped in ApiError.
+// underwriting {redis}, rag {store}, profile {store}, security {store}, agents {store}, gateway {} . Body is NOT wrapped in ApiError.
 ```
 
 ### 0.2 Global error codes
@@ -39,7 +39,7 @@ interface Health { service: string; status: "UP" | "DOWN"; version: "1.0.0"; tim
 | 409 | `INVALID_STATE_TRANSITION` | action not allowed from current status |
 | 409 | `QUOTE_ALREADY_USED`, `INVOICE_ALREADY_PAID`, `INVOICE_NOT_PAYABLE`, `PAYOUT_ALREADY_DISBURSED`, `PLAN_NAME_TAKEN`, `SUBMISSION_ALREADY_USED` | see endpoints |
 | 422 | `VALIDATION_ERROR` | schema / field validation (with `details`) |
-| 422 | `QUOTE_EXPIRED`, `QUOTE_DECLINED`, `POLICY_NOT_ACTIVE`, `INCIDENT_OUTSIDE_COVERAGE_PERIOD`, `CLAIM_EXCEEDS_COVERAGE`, `APPROVED_AMOUNT_EXCEEDS_LIMIT`, `UNSUPPORTED_FILE_TYPE`, `FILE_TOO_LARGE`, `EMPTY_FILE`, `SUBMISSION_MISMATCH` | business rules, see endpoints |
+| 422 | `QUOTE_EXPIRED`, `QUOTE_DECLINED`, `POLICY_NOT_ACTIVE`, `INCIDENT_OUTSIDE_COVERAGE_PERIOD`, `CLAIM_EXCEEDS_COVERAGE`, `APPROVED_AMOUNT_EXCEEDS_LIMIT`, `AUTO_APPROVAL_LIMIT_EXCEEDED`, `UNSUPPORTED_FILE_TYPE`, `FILE_TOO_LARGE`, `EMPTY_FILE`, `SUBMISSION_MISMATCH` | business rules, see endpoints |
 | 500 | `INTERNAL_ERROR` | unhandled; never leak stack traces |
 | 502 | `UPSTREAM_UNAVAILABLE` | peer unreachable / 5xx / unexpected response |
 | 504 | `UPSTREAM_TIMEOUT` | peer timed out |
@@ -48,9 +48,9 @@ Endpoint tables below list only endpoint-specific errors; 401/400/422 `VALIDATIO
 
 ---
 ## 1. Gateway & Auth (:8000)
-Public prefix `/api/v1`. Prefix → service: `/quotes`,`/policies`,`/plans` → Policy · `/claims` → Claims · `/underwriting` → Underwriting · `/billing` → Billing · `/notifications`,`/audit` → Notify · `/rag` → Rag · `/profile` → Profile · `/security` → Security. Gateway-owned: `/auth/*`, `/system/health`, `/health`.
+Public prefix `/api/v1`. Prefix → service: `/quotes`,`/policies`,`/plans` → Policy · `/claims` → Claims · `/underwriting` → Underwriting · `/billing` → Billing · `/notifications`,`/audit` → Notify · `/rag` → Rag · `/profile` → Profile · `/security` → Security · `/agents` → Agents. Gateway-owned: `/auth/*`, `/system/health`, `/health`.
 
-**Gateway pipeline (in order):** set/propagate `X-Request-Id` → 404 `NOT_FOUND` for any path containing `/internal` → strip inbound `X-User-Id`/`X-User-Role`/`X-Internal-Key` → verify JWT (all routes except `POST /auth/login` and `GET /health`) → role guard per the Roles column in this file → **ban check** (CLIENT only, and only on `POST /rag/query`, `POST /rag/claim-submissions`, `PUT /rag/claim-submissions/{id}/documents/{code}` and `POST /claims`: call M, `GET /internal/users/{X-User-Id}/standing`, 2 s; `BANNED` → 403 `FORBIDDEN` with message `Your access to the assistant and to filing claims has been suspended. Please contact support.`; Security unreachable / timed out / 5xx → logged and the request goes on) → inject `X-User-Id`, `X-User-Role`, `X-Internal-Key` → proxy without parsing/altering the body → return downstream status and body untouched. Unknown path → 404 `NOT_FOUND`.
+**Gateway pipeline (in order):** set/propagate `X-Request-Id` → 404 `NOT_FOUND` for any path containing `/internal` → strip inbound `X-User-Id`/`X-User-Role`/`X-Internal-Key` → verify JWT (all routes except `POST /auth/login` and `GET /health`) → role guard per the Roles column in this file → **ban check** (CLIENT only, and only on `POST /rag/query`, `POST /rag/claim-submissions`, `PUT /rag/claim-submissions/{id}/documents/{code}`, `POST /claims`, `POST /agents/assistant/messages`, `POST /agents/claim-helper/drafts` and `POST /agents/plan-advisor/advice`: call M, `GET /internal/users/{X-User-Id}/standing`, 2 s; `BANNED` → 403 `FORBIDDEN` with message `Your access to the assistant and to filing claims has been suspended. Please contact support.`; Security unreachable / timed out / 5xx → logged and the request goes on) → inject `X-User-Id`, `X-User-Role`, `X-Internal-Key` → proxy without parsing/altering the body → return downstream status and body untouched. Unknown path → 404 `NOT_FOUND`.
 
 JWT: HS256, claims `{ sub: UUID, role: Role, email: string, iat, exp }`, lifetime 3600 s.
 
@@ -124,6 +124,7 @@ interface PolicyStats { total: number;
 | `GET /policies/{id}` | CLIENT own, ADMIN all | – | 200 `Policy` | 404 |
 | `POST /policies/{id}/cancel` | CLIENT own, ADMIN all | `{ reason?: string /*<=500*/ }` | 200 `Policy` | 404; 409 `INVALID_STATE_TRANSITION` (not `PENDING_PAYMENT`/`ACTIVE`), 409 `INVOICE_ALREADY_PAID` (pending policy whose invoice was paid but not yet synced) |
 | `GET /internal/policies/{id}/coverage?incident_date=YYYY-MM-DD` | internal | – | 200 `Coverage` | 404; 422 bad date |
+| `GET /internal/policies/expiring?end_on_or_before=YYYY-MM-DD` | internal | – | 200 `{ items: { policy_id: UUID; owner_user_id: UUID; product_type: ProductType; end_date: ISODate }[] }` (stored `ACTIVE` policies with `today(UTC) <= end_date <= end_on_or_before`, `end_date` asc, at most 500) | 422 bad / missing date |
 | `POST /internal/policies/{id}/activate` | internal | `{ invoice_id: UUID; paid_at: ISODateTime }` | 200 `Policy` (idempotent: already `ACTIVE` with same `invoice_id` → 200, no change, no event) | 404; 409 `INVALID_STATE_TRANSITION` (cancelled); 422 `invoice_id` ≠ policy's invoice |
 
 `POST /policies` sequence: lock quote row → checks (404, 409, 422 expired/declined) → generate policy id → Billing `POST /internal/invoices` → insert policy + mark quote `CONVERTED` in one txn → event `POLICY_CREATED`.
@@ -219,6 +220,8 @@ interface ClaimStats { total: number; by_status: Record<ClaimStatus, number>;
 | `POST /claims/{id}/approve` | ADMIN | `{ approved_amount_inr: Rupees; note?: string }` | 200 `Claim` (`APPROVED`, `payout_id` set) | 404; 409 `INVALID_STATE_TRANSITION`; 422 `APPROVED_AMOUNT_EXCEEDS_LIMIT` |
 | `POST /claims/{id}/reject` | ADMIN | `{ reason: string /*10..500*/ }` | 200 `Claim` (`REJECTED`) | 404; 409 `INVALID_STATE_TRANSITION` |
 | `POST /claims/{id}/assessment` | ADMIN | `{}` (empty body allowed) | 202 `{ claim_id: UUID; state: "RUNNING" }` (asks Rag to (re)run the claim assessment, §8.1; the result is read from `GET /rag/claim-assessments/{claim_id}`) | 404; 502/504 (Rag, call K) |
+| `GET /internal/claims` | internal | query `status`, `owner_user_id`, `limit` (1..200, default 100) | 200 `{ items: Claim[] }` (newest first; call T) | 422 |
+| `POST /internal/claims/{id}/auto-approve` | internal (agents only, call U) | `{ approved_amount_inr: Rupees; note: string /*1..500*/ }` | 200 `Claim` (`APPROVED`, `payout_id` set; `status_history` gains `UNDER_REVIEW` and `APPROVED`, both with `changed_by_user_id: null`) | 404; 409 `INVALID_STATE_TRANSITION` (not `SUBMITTED`); 422 `AUTO_APPROVAL_LIMIT_EXCEEDED` (`claimed_amount_inr` above the product's limit, `04` §3.4), `APPROVED_AMOUNT_EXCEEDS_LIMIT`; 502/504 (Billing, call E: the claim stays `UNDER_REVIEW`) |
 | `POST /internal/claims/{id}/mark-paid` | internal | `{ payout_id: UUID; paid_at: ISODateTime }` | 200 `Claim` (`PAID`; idempotent if already `PAID` with same `payout_id`: 200, no change, no event) | 404; 409 `INVALID_STATE_TRANSITION` (not `APPROVED`/`PAID`); 422 `payout_id` ≠ claim's |
 
 `POST /claims`: 404 if Policy coverage returns 404 *or* `owner_user_id != X-User-Id`; then `covered=false` → 422 with `reason` as the error code; then `claimed_amount_inr > coverage_amount_inr` → 422 `CLAIM_EXCEEDS_COVERAGE`. Stores `policy_snapshot` from the coverage response.
@@ -259,6 +262,7 @@ interface BillingSummary { premiums_collected_inr: Rupees; claims_paid_inr: Rupe
 | `GET /billing/summary` | ADMIN | – | 200 `BillingSummary` | – |
 | `POST /internal/invoices` | internal | `{ policy_id: UUID; owner_user_id: UUID; amount_inr: Rupees /*>=1*/ }` | 201 `Invoice` (`OPEN`); idempotent on `policy_id` → 200 existing | 422 |
 | `POST /internal/invoices/void` | internal | `{ policy_id: UUID }` | 200 `Invoice` (`VOID`; already `VOID` → 200) | 404; 409 `INVOICE_ALREADY_PAID` |
+| `GET /internal/invoices/due-soon?due_on_or_before=YYYY-MM-DD` | internal | – | 200 `{ items: { invoice_id: UUID; policy_id: UUID; owner_user_id: UUID; amount_inr: Rupees; due_date: ISODate }[] }` (`OPEN` invoices with `due_date <= due_on_or_before`, `due_date` asc, at most 500) | 422 bad / missing date |
 | `POST /internal/payouts` | internal | `{ claim_id: UUID; policy_id: UUID; owner_user_id: UUID; amount_inr: Rupees /*>=1*/ }` | 201 `Payout` (`PENDING`); idempotent on `claim_id` → 200 existing | 422 |
 
 **Pay semantics** (row-locked): `VOID` → 409 `INVOICE_NOT_PAYABLE`. `PAID` + `policy_synced=true` → 409 `INVOICE_ALREADY_PAID`. `PAID` + `policy_synced=false` → skip payment, retry Policy activation, return 200 with the original `SUCCEEDED` payment. `OPEN` + `tok_declined` → record `FAILED` payment (`failure_code: "CARD_DECLINED"`), emit `PAYMENT_FAILED`, 402. `OPEN` + any other valid token → one txn: payment `SUCCEEDED`, invoice `PAID`, 2 ledger rows (04 §4) → then Policy activate → set `policy_synced=true` → 200. Activation failure → 502/504, commit stays.
@@ -293,9 +297,11 @@ interface Notification { id: UUID; user_id: UUID; event_type: string; title: str
 | `GET /notifications` | CLIENT, ADMIN (own only) | query `unread` (bool), `page`, `page_size` | 200 `Page<Notification> & { unread_count: number }` | – |
 | `POST /notifications/read-all` | CLIENT, ADMIN (own) | – | 200 `{ updated: number }` | – |
 | `POST /notifications/{id}/read` | CLIENT, ADMIN (own) | – | 200 `Notification` (idempotent) | 404 (missing or not own) |
+| `GET /internal/notifications/feed` | internal | query `after` (a cursor from an earlier answer; omitted = from the start), `limit` (1..200, default 100) | 200 `{ items: FeedItem[]; next_cursor: string \| null }` (notifications in creation order, oldest first; `next_cursor` = cursor of the last item, null when `items` is empty) | 422 (bad cursor / limit) |
 | `GET /audit/events` | ADMIN | query `event_type`, `entity_type`, `entity_id`, `actor_user_id`, `from`, `to` (ISODateTime, inclusive), `page`, `page_size` | 200 `Page<AuditEvent>` | – |
 | `GET /audit/events/{id}` | ADMIN | – | 200 `AuditEvent` | 404 |
 
+`FeedItem` = `Notification` without `read` / `read_at`. The cursor is opaque to callers (Notify encodes `created_at` + `id`); the feed reads only, it never marks anything read.
 `POST /internal/events` always writes one audit event (`request_id` from `X-Request-Id`). It creates a notification **iff** both `recipient_user_id` and `notification` are non-null. No update/delete route exists for audit events (append-only).
 
 ---
@@ -332,6 +338,11 @@ interface Notification { id: UUID; user_id: UUID; event_type: string; title: str
 | `SECURITY_INCIDENT_RECORDED` | security | USER (the user's id); `actor_role` SYSTEM; `data` = `{incident_id, source, patterns}` (no text) | no |
 | `USER_BANNED` | security | USER (the banned user's id); actor = the ADMIN; `data` = `{incident_count}` (no reason text) | yes (the user) |
 | `USER_UNBANNED` | security | USER (the user's id); actor = the ADMIN; `data` = `{}` | yes (the user) |
+| `AGENT_TURN_COMPLETED` | agents | USER (the caller's id); `data` = `{agent, conversation_id, status, tools, planner, guard, pii_removed}` (tool names only; no message text, no tool results) | no |
+| `AGENT_CLAIM_DRAFTED` | agents | USER (the caller's id); `data` = `{drafter, missing, pii_removed}` (no text, no values) | no |
+| `AGENT_PLAN_ADVISED` | agents | USER (the caller's id); `data` = `{extractor, explainer, guard, product_type, recommendations: number}` | no |
+| `AGENT_COPILOT_DECIDED` | agents | CLAIM (claim id); `actor_role` SYSTEM; `data` = `{decision, reasons, approved_amount_inr, limit_inr, fraud_score}` | no (Claims notifies an approval) |
+| `AGENT_UPDATE_EMAILED` | agents | the update's entity (`POLICY` / `CLAIM` / `INVOICE` / `PAYMENT`); `actor_role` SYSTEM; `data` = `{update_id, kind, recipient_user_id, summary_writer, guard}` (no text) | no (the email is the message) |
 
 Status-change events include `data.from_status` and `data.to_status`. Emitting service sets `actor_user_id`/`actor_role` from the request headers (`SYSTEM` for internal-triggered changes, e.g. `POLICY_ACTIVATED`, `CLAIM_PAID`).
 
@@ -429,6 +440,7 @@ interface AssessmentRequest {                              // internal, Claims -
 | `PUT /rag/claim-submissions/{id}/documents/{requirement_code}?filename=<name>` | CLIENT own | the raw file bytes; `Content-Type` = the file's type (not JSON) | 200 `ClaimSubmission` (the document stored and analysed; replaces any earlier file for that requirement) | 404 (submission not found / not own, or unknown `requirement_code`); 409 `SUBMISSION_ALREADY_USED`; 422 `VALIDATION_ERROR` (`filename` missing or > 120 chars), `UNSUPPORTED_FILE_TYPE`, `FILE_TOO_LARGE`, `EMPTY_FILE`; 502/504 (Blob Storage unreachable; a failed model analysis is NOT an error: the document comes back `NEEDS_ATTENTION`) |
 | `GET /rag/claim-submissions/{id}/documents/{requirement_code}/file` | CLIENT own, ADMIN all | – | 200 the stored bytes (`Content-Type` of the stored file, `Content-Disposition: inline`) | 404; 502/504 (Blob Storage) |
 | `GET /rag/claim-assessments/{claim_id}` | ADMIN | – | 200 `ClaimAssessment` | 404 (none yet) |
+| `GET /internal/claim-assessments/{claim_id}` | internal (agents, call V) | – | 200 `ClaimAssessment` | 404 (none yet) |
 | `POST /internal/claim-assessments` | internal | `AssessmentRequest` | 202 `{ claim_id: UUID; state: "RUNNING" }` (accepted; the assessment runs in the background and is idempotent on `claim_id`: asking again re-runs it) | 422 `VALIDATION_ERROR`, `SUBMISSION_MISMATCH` (the submission does not exist, or has another owner / policy / claim type, or is used by another claim) |
 
 Order of checks on the upload: 401 → 403 → 422 (query, then file: empty, size, type) → 404 → 409. The upload is synchronous and makes at most one model call (8 s timeout, inside the gateway's 10 s budget). The assessment is not: it runs after the 202 and moves `RUNNING → READY | FAILED`; the ADMIN page polls `GET /rag/claim-assessments/{claim_id}`. Rag looks the policy up itself (call J, `GET /internal/policies/{id}/coverage`) for the product, the start date and the amounts. `CLAIM_ASSESSED` (§7) is emitted when an assessment becomes `READY`. A CLIENT never receives a verdict: only the per-document `status` / `analysis.issues`.
@@ -469,7 +481,7 @@ Events (call I, best-effort, **never containing PII**; `04` §8): `PROFILE_CREAT
 ## 10. Security — incidents and bans (:8008)
 A register of CLIENTS whose input tripped the prompt-injection screen (`04` §6.10), and the ADMIN's ban list. It decides nothing by itself: an incident only appears in the list, and only an ADMIN bans or unbans (`04` §9). Store: `03` §9.
 ```ts
-type IncidentSource = "ASSISTANT_QUESTION" | "CLAIM_DESCRIPTION" | "CLAIM_DOCUMENT";
+type IncidentSource = "ASSISTANT_QUESTION" | "CLAIM_DESCRIPTION" | "CLAIM_DOCUMENT" | "AGENT_MESSAGE";
 type IncidentPattern = "IGNORE_INSTRUCTIONS" | "ROLE_OVERRIDE" | "PROMPT_PROBE" | "VERDICT_FORCING"
                      | "TAG_BREAKOUT" | "CHAT_MARKUP" | "JAILBREAK_PHRASE";          // the rule codes of 04 §6.10
 interface IncidentIn {                                  // POST /internal/incidents body; unknown fields -> 422
@@ -507,7 +519,135 @@ interface BanAction { id: UUID; user_id: UUID; action: "BAN" | "UNBAN"; reason: 
 | `POST /security/users/{user_id}/ban` | ADMIN | `{ reason: string /*10..300 chars*/ }` | 200 `UserStanding` (`BANNED`) | 404 (as above); 409 `INVALID_STATE_TRANSITION` (already banned); 422 |
 | `POST /security/users/{user_id}/unban` | ADMIN | `{ reason: string \| null /*<=300 chars*/ }` | 200 `UserStanding` (`ACTIVE`) | 404; 409 `INVALID_STATE_TRANSITION` (not banned); 422 |
 
-- **Repeats.** For `CLAIM_DESCRIPTION` and `CLAIM_DOCUMENT` an incident is unique per `(user_id, source, claim_id, submission_id, requirement_code)`: reporting it again (e.g. an assessment re-run, a re-upload) returns the stored incident with 200 and changes and emits nothing. `ASSISTANT_QUESTION` incidents are never merged.
+- **Repeats.** For `CLAIM_DESCRIPTION` and `CLAIM_DOCUMENT` an incident is unique per `(user_id, source, claim_id, submission_id, requirement_code)`: reporting it again (e.g. an assessment re-run, a re-upload) returns the stored incident with 200 and changes and emits nothing. `ASSISTANT_QUESTION` and `AGENT_MESSAGE` incidents are never merged.
 - **Who can be banned.** Only a user with at least one incident; Rag reports incidents for CLIENTs only, so an ADMIN id never appears. Reasons are free text written by the ADMIN: they are stored and shown to ADMINs only and never copied into events or notifications.
 - **Events** (call G, best-effort, `02` §7): `SECURITY_INCIDENT_RECORDED` on a new incident; `USER_BANNED` / `USER_UNBANNED` on an actual change only, each with a notification to the user: `Access suspended` / `Your access to the assistant and to filing claims has been suspended. Please contact support.` and `Access restored` / `Your access to the assistant and to filing claims has been restored.`
 - The standing route is what the gateway calls (call M); it answers from the store with no caching. No route deletes an incident or a ban action.
+
+---
+## 11. Agents (:8009)
+AI agents that work **for** a user over the other services' public APIs, always with that user's own rights (`01` §3 on-behalf-of calls). Rules: `04` §10; store: `03` §10. First agent: the client's **self-service assistant** and its **updates**.
+```ts
+type AgentName = "self_service";
+type RefKind = "POLICY" | "CLAIM" | "INVOICE" | "PAYOUT";
+interface AgentMessageIn { conversation_id?: UUID | null /*omit or null = start a new conversation*/; message: string /*1..1000*/ }
+interface AgentReference { kind: RefKind; id: UUID; number: string /*POL-/CLM-/INV-/PAY- display number*/ }
+interface AgentReply {
+  conversation_id: UUID; message_id: UUID;
+  status: "ANSWERED" | "CANNOT_HELP";             // CANNOT_HELP: outside what this agent can do or know (04 §10.2)
+  reply: string;                                   // plain text, <= 2000 chars; never a UUID, never PII
+  references: AgentReference[];                    // the records the reply is about (for links), from tool results only
+  citations: Citation[];                           // from Rag (§8) when the ask_policy_documents tool was used, else []
+  tools_used: string[];                            // tool names in call order (04 §10.3), may repeat
+  planner: "foundry" | "rules";
+  guard: "PASSED" | "REPLACED";                    // REPLACED: the model's text failed the fact guard and was replaced (04 §10.4)
+  pii_removed: string[];                           // as RagAnswer.pii_removed
+}
+interface ConversationMessage { id: UUID; role: "user" | "agent"; text: string /*the user's text is stored redacted*/;
+  references: AgentReference[]; citations: Citation[]; created_at: ISODateTime }
+interface ConversationSummary { id: UUID; agent: AgentName; title: string /*first user message, redacted, <= 60 chars*/;
+  message_count: number; created_at: ISODateTime; updated_at: ISODateTime }
+interface Conversation extends ConversationSummary { messages: ConversationMessage[] /*oldest first*/ }
+type UpdateKind = "POLICY_ACTIVATED" | "POLICY_CANCELLED" | "PAYMENT_FAILED"
+                | "CLAIM_SUBMITTED" | "CLAIM_UNDER_REVIEW" | "CLAIM_APPROVED" | "CLAIM_REJECTED" | "CLAIM_PAID"
+                | "INVOICE_DUE_SOON" | "POLICY_EXPIRING_30" | "POLICY_EXPIRING_7";
+interface AgentUpdate {
+  id: UUID; user_id: UUID; kind: UpdateKind;
+  entity_type: "POLICY" | "CLAIM" | "INVOICE" | "PAYMENT"; entity_id: UUID | null;
+  number: string | null;                           // display number of the entity, when it has one
+  title: string /*<=100*/; message: string /*<=500*/; next_step: string | null /*<=200*/;   // fixed templates, 04 §10.5
+  summary: string /*<=1200*/;                      // the email body text: written by the model from the record, or the fixed text (04 §10.5)
+  summary_writer: "foundry" | "template";
+  read: boolean; read_at: ISODateTime | null;
+  email: "SIMULATED" | "OFF";                      // OFF: the user had email updates turned off at that time
+  created_at: ISODateTime }
+interface AgentPreferences { email_updates: boolean /*default true*/; updated_at: ISODateTime | null }
+interface OutboxEmail { id: UUID; update_id: UUID; recipient_user_id: UUID; to: string /*user-<id>@example.invalid, 04 §10.6*/;
+  subject: string; body: string; file: string /*name of the .eml file in AGENTS_MAIL_DIR*/; created_at: ISODateTime }
+```
+| Method & path | Roles | Request | Success | Errors |
+|---|---|---|---|---|
+| `GET /health` | public | – | 200 `Health` (`checks: {store}`) | 503 |
+| `POST /agents/assistant/messages` | CLIENT | `AgentMessageIn` | 200 `AgentReply` (also `CANNOT_HELP`: a normal outcome) | 403 while banned (gateway, §1); 404 (`conversation_id` not found / not own); 422 `VALIDATION_ERROR` with `details: [{field: "message", issue: "looks like an instruction to the assistant; please ask a plain question"}]` when the message trips the injection screen (`04` §6.10; no model call, an incident is reported, call Q); 502/504 (the Foundry planner unreachable / timed out; a failing *tool* is not an error) |
+| `GET /agents/assistant/conversations` | CLIENT (own) | query `page`, `page_size` | 200 `Page<ConversationSummary>` (newest `updated_at` first) | – |
+| `GET /agents/assistant/conversations/{id}` | CLIENT (own) | – | 200 `Conversation` | 404 |
+| `GET /agents/updates` | CLIENT (own) | query `unread` (bool), `page`, `page_size` | 200 `Page<AgentUpdate> & { unread_count: number }` | – |
+| `POST /agents/updates/read-all` | CLIENT (own) | – | 200 `{ updated: number }` | – |
+| `POST /agents/updates/{id}/read` | CLIENT (own) | – | 200 `AgentUpdate` (idempotent) | 404 |
+| `GET /agents/preferences` | CLIENT (own) | – | 200 `AgentPreferences` (defaults when never set: `email_updates: true`, `updated_at: null`) | – |
+| `PUT /agents/preferences` | CLIENT (own) | `{ email_updates: boolean }` | 200 `AgentPreferences` | – |
+| `GET /agents/outbox` | ADMIN | query `recipient_user_id`, `page`, `page_size` | 200 `Page<OutboxEmail>` (newest first) | 422 |
+
+Register `/agents/updates/read-all` before `/agents/updates/{id}/read`. Every `POST /agents/assistant/messages` that returns 200 emits one `AGENT_TURN_COMPLETED` (§7, call G, best-effort). A screened message (422) emits no such event; the incident is the record. The update loop has no public route: it runs inside the service (`04` §10.5).
+
+### 11.1 Claim filing helper (agent B), plan advisor (agent A)
+Both turn a CLIENT's own words into the fields of an existing form; neither stores the text nor changes anything. The client reviews the result and acts on the normal page (`POST /claims`, `POST /quotes`). Rules: `04` §10.8, §10.9.
+```ts
+interface ClaimDraftIn { message: string /*10..2000: what happened, in the client's words*/; policy_id?: UUID | null }
+type DraftField = "policy" | "claim_type" | "incident_date" | "claimed_amount_inr";
+interface ClaimDraft {
+  policy_id: UUID | null; policy_number: string | null;      // one of the caller's ACTIVE policies, else null
+  claim_type: ClaimType | null; incident_date: ISODate | null; claimed_amount_inr: Rupees | null;
+  description: string;                                       // the redacted message, trimmed (the client's own words, never rewritten)
+  missing: DraftField[];                                     // the fields left for the client to fill, in this order
+  notes: string[];                                           // fixed sentences (04 §10.8), e.g. why a value was left out
+  drafter: "foundry" | "rules"; pii_removed: string[] }
+interface PlanAdviceIn { message: string /*3..1000*/; product_type?: ProductType | null }
+type RequirementField = "product_type" | "desired_coverage_inr";
+interface PlanAdvice {
+  requirements: Requirements | null;                         // what was understood (§2.1); null while product or coverage is missing
+  missing: RequirementField[];
+  recommendation: RecommendationResult | null;               // Policy's own POST /plans/recommend for `requirements` (call O), else null
+  explanation: string /*<=1200*/;                            // plain text; fact-guarded (04 §10.4) against the recommendation
+  extractor: "foundry" | "rules"; explainer: "foundry" | "template"; guard: "PASSED" | "REPLACED"; pii_removed: string[] }
+```
+| Method & path | Roles | Request | Success | Errors |
+|---|---|---|---|---|
+| `POST /agents/claim-helper/drafts` | CLIENT | `ClaimDraftIn` | 200 `ClaimDraft` (nothing is filed or stored) | 403 while banned; 404 (`policy_id` not found / not own); 422 `VALIDATION_ERROR` (as `POST /agents/assistant/messages` when the message trips the screen); 502/504 (Foundry) |
+| `POST /agents/plan-advisor/advice` | CLIENT | `PlanAdviceIn` | 200 `PlanAdvice` (nothing stored) | 403 while banned; 422 `VALIDATION_ERROR` (screened message as above); 502/504 (Foundry; Policy's recommend route, call O) |
+
+Each emits one event (call G, best-effort, no text): `AGENT_CLAIM_DRAFTED` / `AGENT_PLAN_ADVISED`.
+
+### 11.2 Fraud watch (agent D), admin copilot (agent E), security analyst (agent F) — ADMIN only
+Rules: `04` §10.10–§10.12; store: `03` §10.
+```ts
+type FraudSignalCode = "EARLY_CLAIM" | "NEAR_COVERAGE_LIMIT" | "FREQUENT_CLAIMS" | "DUPLICATE_INCIDENT" | "LATE_REPORT"
+  | "ASSESSMENT_NOT_ELIGIBLE" | "ASSESSMENT_NEEDS_REVIEW" | "AMOUNT_NOT_SUPPORTED" | "DOCUMENT_PROBLEMS" | "INJECTION_SUSPECTED";
+type RiskLevel = "LOW" | "MEDIUM" | "HIGH";
+interface FraudSignal { code: FraudSignalCode; points: number; detail: string /*fixed template over numbers and dates*/ }
+interface FraudReport {
+  claim_id: UUID; claim_number: string; owner_user_id: UUID; policy_id: UUID; product_type: ProductType;
+  claim_status: ClaimStatus; claimed_amount_inr: Rupees;
+  score: number /*0..100*/; level: RiskLevel; signals: FraudSignal[];
+  explanation: string /*<=600*/; explainer: "foundry" | "template";
+  assessment_state: "NONE" | "RUNNING" | "READY" | "FAILED";   // the claim assessment (§8.1) the report was computed with
+  created_at: ISODateTime; updated_at: ISODateTime }
+type CopilotReason = "OVER_LIMIT" | "NOTHING_PAYABLE" | "NO_ASSESSMENT" | "ASSESSMENT_FAILED" | "NOT_ELIGIBLE"
+  | "ASSESSMENT_WARNINGS" | "FRAUD_RISK" | "USER_BANNED" | "CLAIMS_REFUSED";
+interface CopilotDecision {
+  claim_id: UUID; claim_number: string; owner_user_id: UUID; product_type: ProductType;
+  claimed_amount_inr: Rupees; limit_inr: Rupees; approved_amount_inr: Rupees | null;
+  decision: "AUTO_APPROVED" | "LEFT_FOR_ADMIN"; reasons: CopilotReason[] /*[] when AUTO_APPROVED*/;
+  fraud_score: number | null; created_at: ISODateTime }
+interface CopilotStatus { enabled: boolean; limits_inr: Record<ProductType, Rupees> }
+interface CopilotRun { enabled: boolean; scanned: number /*fraud reports written*/; evaluated: number;
+  auto_approved: number; left_for_admin: number; waiting: number }
+type AnalystSuggestion = "SUGGEST_BAN" | "WATCH" | "LIKELY_FALSE_ALARM";
+interface BanSuggestion {
+  user_id: UUID; suggestion: AnalystSuggestion; score: number /*0..100*/;
+  open_incident_count: number; sources: IncidentSource[]; patterns: IncidentPattern[];
+  first_incident_at: ISODateTime; last_incident_at: ISODateTime;
+  reasons: string[];                                         // fixed sentences (04 §10.12)
+  draft_ban_reason: string | null }                          // 10..300 chars for SUGGEST_BAN, else null; the ADMIN may use or edit it
+```
+| Method & path | Roles | Request | Success | Errors |
+|---|---|---|---|---|
+| `GET /agents/fraud/reports` | ADMIN | query `level`, `page`, `page_size` | 200 `Page<FraudReport>` (score desc, then `updated_at` desc) | 422 |
+| `GET /agents/fraud/reports/{claim_id}` | ADMIN | – | 200 `FraudReport` | 404 (no report yet) |
+| `POST /agents/fraud/reports/{claim_id}/scan` | ADMIN | – | 200 `FraudReport` (computed now, replaces the stored one) | 404 (no such claim); 502/504 (Claims, Policy, Rag: calls O, T, W, V) |
+| `GET /agents/copilot` | ADMIN | – | 200 `CopilotStatus` | – |
+| `POST /agents/copilot/run` | ADMIN | – | 200 `CopilotRun` (one admin pass now: fraud scan, then the copilot; with the copilot disabled only the scan runs) | – (peer failures leave claims `waiting`) |
+| `GET /agents/copilot/decisions` | ADMIN | query `decision`, `page`, `page_size` | 200 `Page<CopilotDecision>` (newest first) | 422 |
+| `GET /agents/security-analyst/suggestions` | ADMIN | – | 200 `{ items: BanSuggestion[]; generated_at: ISODateTime }` (score desc; at most 50 people) | 502/504 (Security, call O) |
+
+Register `/agents/copilot/run` and `/agents/copilot/decisions` before nothing else that could match them (no `{id}` route under `/agents/copilot`). Events (call G, best-effort, no text): `AGENT_COPILOT_DECIDED` per final decision. A copilot approval itself is recorded by Claims (`CLAIM_UNDER_REVIEW`, `CLAIM_APPROVED`, actor SYSTEM).

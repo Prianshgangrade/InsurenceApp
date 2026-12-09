@@ -37,8 +37,9 @@ SERVICES = {  # name -> (dir, language)
     "underwriting": ("services/underwriting", "python"), "billing": ("services/billing", "python"),
     "notify": ("services/notify", "python"), "frontend": ("frontend", "node"), "rag": ("services/rag", "python"),
     "profile": ("services/profile", "python"), "security": ("services/security", "python"),
+    "agents": ("services/agents", "python"),
 }
-BUILD_ORDER = ["infra", "notify", "underwriting", "policy", "billing", "claims", "gateway", "frontend", "rag", "profile", "security", "e2e"]
+BUILD_ORDER = ["infra", "notify", "underwriting", "policy", "billing", "claims", "gateway", "frontend", "rag", "profile", "security", "agents", "e2e"]
 FEATURE_FIELDS = ["id", "service", "role", "description", "test_cmd", "passes"]
 ROLES = {"CLIENT", "ADMIN", "SYSTEM"}
 ID_RE = re.compile(r"^[A-Z][A-Z0-9]{1,3}-\d{3}$")
@@ -47,12 +48,14 @@ SKIP_DIRS = {"node_modules", ".venv", "venv", "dist", "build", "__pycache__", ".
 # database-per-service / call-graph rules (context/01 §4, §7)
 STORE_VARS = {"POLICY_DATABASE_URL": "policy", "BILLING_DATABASE_URL": "billing", "CLAIMS_MONGO_URL": "claims",
               "NOTIFY_MONGO_URL": "notify", "UNDERWRITING_REDIS_URL": "underwriting", "RAG_DATABASE_PATH": "rag",
-              "PROFILE_DATABASE_PATH": "profile", "SECURITY_DATABASE_PATH": "security"}
+              "PROFILE_DATABASE_PATH": "profile", "SECURITY_DATABASE_PATH": "security",
+              "AGENTS_DATABASE_PATH": "agents"}
 PEER_VARS = {"POLICY": "policy", "CLAIMS": "claims", "UNDERWRITING": "underwriting", "BILLING": "billing", "NOTIFY": "notify",
-             "RAG": "rag", "PROFILE": "profile", "SECURITY": "security"}
-ALLOWED_PEERS = {"gateway": {"policy", "claims", "underwriting", "billing", "notify", "rag", "profile", "security"}, "policy": {"underwriting", "billing", "notify"},
+             "RAG": "rag", "PROFILE": "profile", "SECURITY": "security", "AGENTS": "agents"}
+ALLOWED_PEERS = {"gateway": {"policy", "claims", "underwriting", "billing", "notify", "rag", "profile", "security", "agents"}, "policy": {"underwriting", "billing", "notify"},
                  "claims": {"policy", "billing", "notify", "rag"}, "underwriting": set(), "billing": {"policy", "claims", "notify"},
-                 "notify": set(), "frontend": set(), "rag": {"notify", "policy", "security"}, "profile": {"notify"}, "security": {"notify"}}
+                 "notify": set(), "frontend": set(), "rag": {"notify", "policy", "security"}, "profile": {"notify"}, "security": {"notify"},
+                 "agents": {"policy", "claims", "billing", "notify", "rag", "security"}}
 SRC_EXT = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".yml", ".yaml", ".toml", ".env", ".example", ".md"}
 
 

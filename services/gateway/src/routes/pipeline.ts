@@ -1,6 +1,6 @@
 // Gateway pipeline (context/02 section 1, in order):
 //   X-Request-Id -> 404 for any `/internal` path -> strip inbound identity headers -> verify JWT (all routes except
-//   POST /auth/login and GET /health) -> role guard (table-driven, domain/rbac.ts) -> ban check (CLIENT, the four AI
+//   POST /auth/login and GET /health) -> role guard (table-driven, domain/rbac.ts) -> ban check (CLIENT, the seven AI
 //   routes, call M, fail-open) -> inject identity -> dispatch.
 // CORS headers are attached right after the request id so every response (errors included) carries them.
 import type { NextFunction, Request, RequestHandler, Response } from "express";

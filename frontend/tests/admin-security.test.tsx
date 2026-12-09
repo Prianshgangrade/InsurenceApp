@@ -227,7 +227,7 @@ describe("what the client and the claims officer see", () => {
     expect(gw.state.audit.some((e) => e.event_type.startsWith("RAG_QUERY"))).toBe(false); // no model call, no query event
   });
 
-  it("FE-039: a banned client is refused on exactly the four AI routes; the rest of the app and every admin keep working", async () => {
+  it("FE-039: a banned client is refused on exactly the seven AI routes; the rest of the app and every admin keep working", async () => {
     const gw = createFakeGateway();
     const { policy } = await activePolicy(gw, "alice");
     seed(gw);
@@ -239,9 +239,13 @@ describe("what the client and the claims officer see", () => {
     await expect(alice.post("/rag/claim-submissions", { policy_id: policy.id, claim_type: "ACCIDENT", incident_date: "2026-12-01" })).rejects.toThrow(refused);
     await expect(alice.putRaw(`/rag/claim-submissions/${crypto.randomUUID()}/documents/photo-id?filename=a.pdf`, new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]), "application/pdf")).rejects.toThrow(refused);
     await expect(alice.post("/claims", { policy_id: policy.id })).rejects.toThrow(refused);
+    await expect(alice.post("/agents/assistant/messages", { message: "Do I have any claims?" })).rejects.toThrow(refused);
+    await expect(alice.post("/agents/claim-helper/drafts", { message: "My car was hit while parked yesterday." })).rejects.toThrow(refused);
+    await expect(alice.post("/agents/plan-advisor/advice", { message: "Health cover for my family" })).rejects.toThrow(refused);
 
     await expect(alice.get("/policies")).resolves.toBeTruthy();
     await expect(alice.get("/notifications")).resolves.toBeTruthy();
+    await expect(alice.get("/agents/updates")).resolves.toBeTruthy(); // only the agent's message route is an AI route
     await expect(alice.get("/billing/invoices")).resolves.toBeTruthy();
     await expect(gw.as("bob").post("/rag/query", { question: "How do I file a claim?" })).resolves.toBeTruthy(); // someone else is unaffected
     await expect(gw.as("admin").post("/rag/query", { question: "How do I file a claim?" })).resolves.toBeTruthy();

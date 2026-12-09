@@ -320,7 +320,7 @@ One file, owned exclusively by `security`, created by an idempotent bootstrap. U
 CREATE TABLE incidents (
   id                  TEXT PRIMARY KEY,
   user_id             TEXT NOT NULL,
-  source              TEXT NOT NULL CHECK (source IN ('ASSISTANT_QUESTION','CLAIM_DESCRIPTION','CLAIM_DOCUMENT')),
+  source              TEXT NOT NULL CHECK (source IN ('ASSISTANT_QUESTION','CLAIM_DESCRIPTION','CLAIM_DOCUMENT','AGENT_MESSAGE')),
   patterns_json       TEXT NOT NULL,                  -- IncidentPattern[]
   claim_id            TEXT NULL,
   submission_id       TEXT NULL,
@@ -353,3 +353,101 @@ CREATE TABLE ban_actions (                            -- append-only history of 
 CREATE INDEX ix_ban_actions_user ON ban_actions (user_id, created_at DESC);
 ```
 `incident_count`, `open_incident_count` and `last_incident_at` of a `UserStanding` are computed from `incidents` on read.
+An existing `security.sqlite3` is migrated by the bootstrap (the table is rebuilt with the wider `CHECK`, rows kept).
+
+---
+## 10. Agents — SQLite file (`AGENTS_DATABASE_PATH`)
+One file, owned exclusively by `agents`, created by an idempotent bootstrap. User ids and entity ids are plain references (no foreign keys). It stores **no PII**: user text is redacted (`04` §6.8) before it is stored, tool results are never stored, and emails are addressed by user id. Simulated emails are also written as `.eml` files to `AGENTS_MAIL_DIR` (`04` §10.6); the table is the index.
+```sql
+CREATE TABLE conversations (
+  id             TEXT PRIMARY KEY,
+  user_id        TEXT NOT NULL,
+  agent          TEXT NOT NULL CHECK (agent IN ('self_service')),
+  title          TEXT NOT NULL,                     -- first user message, redacted, <= 60 chars
+  created_at     TEXT NOT NULL,                     -- ISO-8601 UTC ms
+  updated_at     TEXT NOT NULL
+);
+CREATE INDEX ix_conversations_user ON conversations (user_id, updated_at DESC);
+CREATE TABLE messages (                             -- append-only
+  id              TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  role            TEXT NOT NULL CHECK (role IN ('user','agent')),
+  text            TEXT NOT NULL,                    -- user: redacted message; agent: the reply as returned
+  meta_json       TEXT NOT NULL,                    -- agent: {status, references, citations, tools_used, planner, guard}; user: {pii_removed}
+  created_at      TEXT NOT NULL
+);
+CREATE INDEX ix_messages_conversation ON messages (conversation_id, created_at);
+CREATE TABLE updates (
+  id              TEXT PRIMARY KEY,
+  user_id         TEXT NOT NULL,
+  kind            TEXT NOT NULL,                    -- UpdateKind (02 §11)
+  dedup_key       TEXT NOT NULL UNIQUE,             -- 'n:<notification id>' (feed) or '<kind>:<entity id>' (reminders), 04 §10.5
+  entity_type     TEXT NOT NULL,
+  entity_id       TEXT NULL,
+  number          TEXT NULL,
+  title           TEXT NOT NULL,
+  message         TEXT NOT NULL,
+  next_step       TEXT NULL,
+  summary         TEXT NOT NULL,                    -- email body text, fact-guarded (04 §10.5)
+  summary_writer  TEXT NOT NULL CHECK (summary_writer IN ('foundry','template')),
+  email           TEXT NOT NULL CHECK (email IN ('SIMULATED','OFF')),
+  read            INTEGER NOT NULL DEFAULT 0,
+  read_at         TEXT NULL,
+  created_at      TEXT NOT NULL
+);
+CREATE INDEX ix_updates_user ON updates (user_id, read, created_at DESC);
+CREATE TABLE preferences (
+  user_id         TEXT PRIMARY KEY,
+  email_updates   INTEGER NOT NULL,                 -- 0 / 1
+  updated_at      TEXT NOT NULL
+);
+CREATE TABLE outbox (                               -- append-only index of the simulated emails
+  id                TEXT PRIMARY KEY,
+  update_id         TEXT NOT NULL UNIQUE,
+  recipient_user_id TEXT NOT NULL,
+  to_address        TEXT NOT NULL,                  -- user-<id>@example.invalid
+  subject           TEXT NOT NULL,
+  body              TEXT NOT NULL,
+  file              TEXT NOT NULL,                  -- <id>.eml in AGENTS_MAIL_DIR
+  created_at        TEXT NOT NULL
+);
+CREATE INDEX ix_outbox_created ON outbox (created_at DESC);
+CREATE TABLE loop_state (                           -- one row per key
+  key             TEXT PRIMARY KEY,                 -- 'feed_cursor'
+  value           TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+CREATE TABLE fraud_reports (                        -- one row per claim, replaced on each scan (04 §10.10)
+  claim_id           TEXT PRIMARY KEY,
+  claim_number       TEXT NOT NULL,
+  owner_user_id      TEXT NOT NULL,
+  policy_id          TEXT NOT NULL,
+  product_type       TEXT NOT NULL,
+  claim_status       TEXT NOT NULL,
+  claimed_amount_inr INTEGER NOT NULL,
+  score              INTEGER NOT NULL CHECK (score BETWEEN 0 AND 100),
+  level              TEXT NOT NULL CHECK (level IN ('LOW','MEDIUM','HIGH')),
+  signals_json       TEXT NOT NULL,                 -- FraudSignal[]: codes, points, fixed sentences
+  explanation        TEXT NOT NULL,
+  explainer          TEXT NOT NULL CHECK (explainer IN ('foundry','template')),
+  assessment_state   TEXT NOT NULL CHECK (assessment_state IN ('NONE','RUNNING','READY','FAILED')),
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
+);
+CREATE INDEX ix_fraud_reports_rank ON fraud_reports (score DESC, updated_at DESC);
+CREATE TABLE copilot_decisions (                    -- append-only, one final decision per claim (04 §10.11)
+  claim_id            TEXT PRIMARY KEY,
+  claim_number        TEXT NOT NULL,
+  owner_user_id       TEXT NOT NULL,
+  product_type        TEXT NOT NULL,
+  claimed_amount_inr  INTEGER NOT NULL,
+  limit_inr           INTEGER NOT NULL,
+  approved_amount_inr INTEGER NULL,
+  decision            TEXT NOT NULL CHECK (decision IN ('AUTO_APPROVED','LEFT_FOR_ADMIN')),
+  reasons_json        TEXT NOT NULL,                -- CopilotReason[]
+  fraud_score         INTEGER NULL,
+  created_at          TEXT NOT NULL
+);
+CREATE INDEX ix_copilot_decisions_created ON copilot_decisions (created_at DESC);
+```
+Notify (`03` §6) gets one more index for the feed: `notifications {created_at:1, _id:1}`.

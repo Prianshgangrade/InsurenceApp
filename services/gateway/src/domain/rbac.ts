@@ -96,6 +96,25 @@ export const ROUTE_TABLE: readonly RouteDef[] = [
   { method: "GET", pattern: "/security/users/{user_id}", target: "security", access: A, capability: "Security standings" },
   { method: "POST", pattern: "/security/users/{user_id}/ban", target: "security", access: A, capability: "Security standings" },
   { method: "POST", pattern: "/security/users/{user_id}/unban", target: "security", access: A, capability: "Security standings" },
+  // Agents (02 section 11, 04 section 5). Static `read-all` before `{id}` (02 section 0).
+  { method: "POST", pattern: "/agents/assistant/messages", target: "agents", access: C, capability: "Self-service agent", banCheck: true },
+  { method: "GET", pattern: "/agents/assistant/conversations", target: "agents", access: C, capability: "Self-service agent" },
+  { method: "GET", pattern: "/agents/assistant/conversations/{id}", target: "agents", access: C, capability: "Self-service agent" },
+  { method: "GET", pattern: "/agents/updates", target: "agents", access: C, capability: "Agent updates" },
+  { method: "POST", pattern: "/agents/updates/read-all", target: "agents", access: C, capability: "Agent updates" },
+  { method: "POST", pattern: "/agents/updates/{id}/read", target: "agents", access: C, capability: "Agent updates" },
+  { method: "GET", pattern: "/agents/preferences", target: "agents", access: C, capability: "Agent updates" },
+  { method: "PUT", pattern: "/agents/preferences", target: "agents", access: C, capability: "Agent updates" },
+  { method: "GET", pattern: "/agents/outbox", target: "agents", access: A, capability: "Simulated email outbox" },
+  { method: "POST", pattern: "/agents/claim-helper/drafts", target: "agents", access: C, capability: "Claim filing helper", banCheck: true },
+  { method: "POST", pattern: "/agents/plan-advisor/advice", target: "agents", access: C, capability: "Plan advisor", banCheck: true },
+  { method: "GET", pattern: "/agents/fraud/reports", target: "agents", access: A, capability: "Fraud watch" },
+  { method: "GET", pattern: "/agents/fraud/reports/{id}", target: "agents", access: A, capability: "Fraud watch" },
+  { method: "POST", pattern: "/agents/fraud/reports/{id}/scan", target: "agents", access: A, capability: "Fraud watch" },
+  { method: "GET", pattern: "/agents/copilot", target: "agents", access: A, capability: "Admin copilot" },
+  { method: "POST", pattern: "/agents/copilot/run", target: "agents", access: A, capability: "Admin copilot" },
+  { method: "GET", pattern: "/agents/copilot/decisions", target: "agents", access: A, capability: "Admin copilot" },
+  { method: "GET", pattern: "/agents/security-analyst/suggestions", target: "agents", access: A, capability: "Security analyst" },
 ];
 
 /** Public path prefix -> owning service (02 section 1). */
@@ -111,6 +130,7 @@ export const PREFIX_TO_SERVICE: Readonly<Record<string, ProxyTarget>> = {
   plans: "policy",
   profile: "profile",
   security: "security",
+  agents: "agents",
 };
 
 const compiled = ROUTE_TABLE.map((r) => ({ def: r, parts: r.pattern.split("/").slice(1) }));

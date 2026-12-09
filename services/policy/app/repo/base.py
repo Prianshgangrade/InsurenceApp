@@ -68,6 +68,10 @@ class Tx(Protocol):
 
     def policy_stat_groups(self, today: date) -> list[StatGroup]: ...
 
+    def list_expiring_policies(self, today: date, end_on_or_before: date, limit: int) -> list[dict[str, Any]]:
+        """Stored ACTIVE policies with today <= end_date <= end_on_or_before, end_date asc then id (02 §2, call S)."""
+        ...
+
     # plan catalog (02 section 2.1, 04 section 7)
     def insert_plan(self, row: dict[str, Any]) -> None:
         """Raises PlanNameTaken on a (product_type, lower(name)) clash."""

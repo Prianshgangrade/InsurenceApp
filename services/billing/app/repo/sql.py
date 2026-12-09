@@ -153,6 +153,15 @@ class SqlTx:
             where.append(invoices.c.policy_id == flt.policy_id)
         return _page(self.conn, invoices, where, [invoices.c.created_at.desc(), invoices.c.id.desc()], page, page_size)
 
+    def list_open_invoices_due(self, due_on_or_before: Any, limit: int) -> list[Row]:
+        stmt = (
+            select(invoices)
+            .where(invoices.c.status == "OPEN", invoices.c.due_date <= due_on_or_before)
+            .order_by(invoices.c.due_date, invoices.c.id)
+            .limit(limit)
+        )
+        return [dict(r._mapping) for r in self.conn.execute(stmt)]
+
     # ---- payments ----------------------------------------------------------------------------------------
     def insert_payment(self, row: Row) -> None:
         self.conn.execute(payments.insert().values(**row))

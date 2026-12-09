@@ -1,9 +1,11 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { ProductType } from "../api/types.ts";
+import { useUser } from "../auth/AuthContext.tsx";
+import { AgentChat } from "../components/AgentChat.tsx";
 import { QUESTION_MAX, QUESTION_MIN, useAsk, validateQuestion } from "../ask/AskContext.tsx";
 import { AnswerView, Thinking } from "../components/AnswerView.tsx";
-import { Button, Card, ErrorNotice, PageHeader, SelectField, TextAreaField } from "../components/ui.tsx";
+import { Button, Card, ErrorNotice, PageHeader, SelectField, Tabs, TextAreaField } from "../components/ui.tsx";
 import { PRODUCT_ORDER, PRODUCTS } from "../domain/products.ts";
 
 const EXAMPLES = [
@@ -13,11 +15,52 @@ const EXAMPLES = [
   "What happens if my payment succeeds but the policy isn't activated?",
 ];
 
+type Mode = "documents" | "account";
+const MODES: { id: Mode; label: string }[] = [
+  { id: "documents", label: "Policy documents" },
+  { id: "account", label: "My policies & claims" },
+];
+
+/**
+ * CLIENT: two tabs. "Policy documents" (default) is the document assistant below; "My policies & claims"
+ * (`?mode=account`) is the self-service agent (02 section 11). ADMIN sees the document assistant only.
+ */
+export function AssistantPage() {
+  const user = useUser();
+  const [params, setParams] = useSearchParams();
+  if (user.role !== "CLIENT") return <DocumentAssistant />;
+  const mode: Mode = params.get("mode") === "account" ? "account" : "documents";
+  const onChange = (m: Mode) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (m === "account") next.set("mode", "account");
+        else next.delete("mode");
+        next.delete("q");
+        return next;
+      },
+      { replace: true },
+    );
+  return (
+    <>
+      <Tabs label="Assistant" tabs={MODES} active={mode} onChange={onChange} />
+      {mode === "account" ? (
+        <>
+          <PageHeader title="Assistant" subtitle="Ask about your own policies, claims, invoices and payouts. Answers come from your records." />
+          <AgentChat />
+        </>
+      ) : (
+        <DocumentAssistant />
+      )}
+    </>
+  );
+}
+
 /**
  * The full conversation view. Questions asked from the header or dashboard bars appear here too (shared session
  * history), but those bars answer in place: nothing sends you here automatically. `?q=` still asks on load.
  */
-export function AssistantPage() {
+function DocumentAssistant() {
   const { turns, pending, error, ask } = useAsk();
   const [question, setQuestion] = useState("");
   const [plan, setPlan] = useState<ProductType | "">("");

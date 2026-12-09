@@ -3,7 +3,7 @@
 #
 #   bash harness/quality_gate.sh [TARGET] [--quick] [--lint-only] [--test-only] [--strict]
 #
-#   TARGET   all (default) | harness | notify | underwriting | policy | billing | claims | gateway | frontend | rag | profile | security
+#   TARGET   all (default) | harness | notify | underwriting | policy | billing | claims | gateway | frontend | rag | profile | security | agents
 #   --quick  skip slow steps (frontend production build). Used by the Stop hook.
 #   --strict a service/frontend directory that does not exist yet counts as FAIL (use for the final E2E-012 run).
 #
@@ -105,10 +105,10 @@ gate_harness() {
 case "$TARGET" in
   all)
     gate_harness
-    for s in notify underwriting policy billing rag profile security; do gate_python "$s"; done
+    for s in notify underwriting policy billing rag profile security agents; do gate_python "$s"; done
     gate_node claims services/claims; gate_node gateway services/gateway; gate_node frontend frontend ;;
   harness) gate_harness ;;
-  notify|underwriting|policy|billing|rag|profile|security) gate_python "$TARGET" ;;
+  notify|underwriting|policy|billing|rag|profile|security|agents) gate_python "$TARGET" ;;
   claims|gateway) gate_node "$TARGET" "services/$TARGET" ;;
   frontend) gate_node frontend frontend ;;
   *) echo "unknown target '$TARGET'"; exit 2 ;;

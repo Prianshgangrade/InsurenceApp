@@ -14,7 +14,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS incidents (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
-  source TEXT NOT NULL CHECK (source IN ('ASSISTANT_QUESTION','CLAIM_DESCRIPTION','CLAIM_DOCUMENT')),
+  source TEXT NOT NULL CHECK (source IN ('ASSISTANT_QUESTION','CLAIM_DESCRIPTION','CLAIM_DOCUMENT','AGENT_MESSAGE')),
   patterns_json TEXT NOT NULL,
   claim_id TEXT NULL,
   submission_id TEXT NULL,
@@ -46,6 +46,23 @@ CREATE TABLE IF NOT EXISTS ban_actions (
 );
 CREATE INDEX IF NOT EXISTS ix_ban_actions_user ON ban_actions (user_id, created_at DESC);
 """
+
+
+def _migrate_sources(conn: sqlite3.Connection) -> None:
+    """03 §9: a file created before AGENT_MESSAGE existed has the narrower CHECK; rebuild the table, rows kept."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'incidents'").fetchone()
+    if row is None or "AGENT_MESSAGE" in row[0]:
+        return
+    create = SCHEMA.split("CREATE INDEX", 1)[0].replace("IF NOT EXISTS incidents", "incidents_new")
+    conn.executescript(
+        "BEGIN;" + create + "INSERT INTO incidents_new SELECT * FROM incidents;"
+        "DROP TABLE incidents;"
+        "ALTER TABLE incidents_new RENAME TO incidents;"
+        "CREATE INDEX IF NOT EXISTS ix_incidents_user ON incidents (user_id, created_at DESC);"
+        "CREATE INDEX IF NOT EXISTS ix_incidents_status ON incidents (status, created_at DESC);"
+        "COMMIT;"
+    )
+
 
 _STANDING_SELECT = """
 SELECT s.user_id, s.status, s.banned_at, s.banned_by_user_id, s.ban_reason, s.updated_at,
@@ -117,6 +134,7 @@ class Store:
     def bootstrap(self) -> None:
         with closing(self._connect()) as conn:
             conn.executescript(SCHEMA)
+            _migrate_sources(conn)
 
     def ping(self) -> bool:
         try:

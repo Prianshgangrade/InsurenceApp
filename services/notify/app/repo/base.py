@@ -42,6 +42,9 @@ class Repository(Protocol):
 
     async def mark_all_read(self, user_id: str, now: datetime) -> int: ...
 
+    async def notifications_after(self, after: tuple[datetime, str] | None, limit: int) -> list[dict[str, Any]]:
+        """Feed (02 §6): notifications strictly after (created_at, id), oldest first, at most `limit`."""
+
     async def list_audit_events(self, flt: AuditFilter, page: int, page_size: int) -> tuple[list[dict[str, Any]], int]:
         """-> (items newest first, total matching)."""
 

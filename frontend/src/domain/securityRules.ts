@@ -10,6 +10,7 @@ export const SOURCE_LABEL: Record<IncidentSource, string> = {
   ASSISTANT_QUESTION: "Assistant question",
   CLAIM_DESCRIPTION: "Claim description",
   CLAIM_DOCUMENT: "Claim document",
+  AGENT_MESSAGE: "Agent message",
 };
 
 export const PATTERN_LABEL: Record<IncidentPattern, string> = {

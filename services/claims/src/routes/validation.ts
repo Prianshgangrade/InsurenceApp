@@ -52,6 +52,12 @@ export const markPaidSchema = z.strictObject({
   paid_at: z.string().refine(isValidIsoDateTime, "must be an ISO-8601 date-time, e.g. 2026-12-01T10:15:30.123Z"),
 });
 
+/** POST /internal/claims/{id}/auto-approve (04 §3.4): the amount rule itself is a business check (422). */
+export const autoApproveSchema = z.strictObject({
+  approved_amount_inr: rupees.min(0, "must be an integer >= 0"),
+  note: z.string().min(1, "must be 1..500 characters").max(500, "must be 1..500 characters"),
+});
+
 const positiveInt = (max?: number) =>
   z
     .string()
@@ -66,6 +72,13 @@ export const listQuerySchema = z.object({
   status: z.enum(CLAIM_STATUSES).optional(),
   policy_id: uuid.optional(),
   owner_user_id: uuid.optional(),
+});
+
+/** GET /internal/claims query (call T). */
+export const internalListQuerySchema = z.object({
+  status: z.enum(CLAIM_STATUSES).optional(),
+  owner_user_id: uuid.optional(),
+  limit: positiveInt(200).default(100),
 });
 
 function valueAt(data: unknown, path: readonly PropertyKey[]): unknown {

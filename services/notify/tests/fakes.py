@@ -61,6 +61,12 @@ class InMemoryRepository:
                 changed += 1
         return changed
 
+    async def notifications_after(self, after: tuple[datetime, str] | None, limit: int) -> list[dict[str, Any]]:
+        ordered = sorted(self.notifications, key=lambda d: (d["created_at"], d["id"]))
+        if after is not None:
+            ordered = [d for d in ordered if (d["created_at"], d["id"]) > after]
+        return [dict(d) for d in ordered[:limit]]
+
     async def list_audit_events(self, flt: AuditFilter, page: int, page_size: int) -> tuple[list[dict[str, Any]], int]:
         def matches(doc: dict[str, Any]) -> bool:
             return (

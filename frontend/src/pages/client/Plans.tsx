@@ -2,6 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../../api/endpoints.ts";
+import { PlanAdvisor } from "../../components/AgentHelpers.tsx";
 import { CompareDialog } from "../../components/CompareDialog.tsx";
 import { PRODUCT_ACCENT, ProductBadge } from "../../components/visual.tsx";
 import { useToast } from "../../components/Toast.tsx";
@@ -394,7 +395,14 @@ export function ClientPlansPage() {
           { id: "find", label: "Find my best plan" },
         ]}
       />
-      {tab === "browse" ? <Browse compareFor={compareFor} /> : <Find compareFor={compareFor} />}
+      {tab === "browse" ? (
+        <Browse compareFor={compareFor} />
+      ) : (
+        <div className="space-y-6">
+          <PlanAdvisor />
+          <Find compareFor={compareFor} />
+        </div>
+      )}
       {selected.length > 0 && (
         <>
           <div aria-hidden="true" className="h-20" />

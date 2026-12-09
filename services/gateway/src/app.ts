@@ -107,6 +107,7 @@ export function createApp(deps: AppDeps): Express {
       services: config.services,
       internalApiKey: config.internalApiKey,
       timeoutMs: config.proxyTimeoutMs,
+      targetTimeoutsMs: { agents: config.agentsProxyTimeoutMs },
       logger,
     }),
   );

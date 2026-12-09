@@ -59,6 +59,9 @@ class Tx(Protocol):
     def list_invoices(self, flt: InvoiceFilter, page: int, page_size: int) -> tuple[list[Row], int]:
         """-> (items newest first, total matching)."""
 
+    def list_open_invoices_due(self, due_on_or_before: Any, limit: int) -> list[Row]:
+        """OPEN invoices with due_date <= the date, due_date asc (then id), at most `limit` (02 §5, call R)."""
+
     # payments
     def insert_payment(self, row: Row) -> None: ...
 

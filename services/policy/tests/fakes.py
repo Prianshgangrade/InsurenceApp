@@ -159,6 +159,14 @@ class InMemoryTx:
 
         return _page([p for p in self.repo.policies.values() if keep(p)], page, page_size)
 
+    def list_expiring_policies(self, today, end_on_or_before, limit: int) -> list[dict[str, Any]]:
+        rows = [
+            p
+            for p in self.repo.policies.values()
+            if p["status"] == "ACTIVE" and p["end_date"] is not None and today <= p["end_date"] <= end_on_or_before
+        ]
+        return [dict(p) for p in sorted(rows, key=lambda p: (p["end_date"], p["id"]))[:limit]]
+
     # plan catalog
     def _name_clash(self, product_type: str, name: str, exclude_id: str | None) -> bool:
         return any(

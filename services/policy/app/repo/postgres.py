@@ -234,6 +234,15 @@ class PostgresTx:
             where.append(clause)
         return self._page(policies, where, page, page_size)
 
+    def list_expiring_policies(self, today: date, end_on_or_before: date, limit: int) -> list[dict[str, Any]]:
+        stmt = (
+            select(policies)
+            .where(policies.c.status == "ACTIVE", policies.c.end_date >= today, policies.c.end_date <= end_on_or_before)
+            .order_by(policies.c.end_date, policies.c.id)
+            .limit(limit)
+        )
+        return [dict(r) for r in self.conn.execute(stmt).mappings()]
+
     # plan catalog
     def insert_plan(self, row: dict[str, Any]) -> None:
         try:

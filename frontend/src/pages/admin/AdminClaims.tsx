@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/endpoints.ts";
 import type { Claim, ClaimStatus, Page } from "../../api/types.ts";
 import { ClaimActionPanel } from "../../components/ClaimActions.tsx";
+import { FraudCard } from "./AdminAgents.tsx";
 import { AssessmentCard, RecommendationBadge } from "../../components/journey/AssessmentCard.tsx";
 import {
   Async,
@@ -187,6 +188,7 @@ export function AdminClaimDetailPage() {
                 <ClaimActionPanel claim={c} />
               </Card>
               <AssessmentCard claim={c} />
+              <FraudCard claimId={c.id} />
               <Card title="Claim">
                 <DescriptionList
                   items={[

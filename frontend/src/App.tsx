@@ -11,6 +11,8 @@ import { AdminAuditPage } from "./pages/admin/AdminAudit.tsx";
 import { AdminClaimDetailPage, AdminClaimsPage } from "./pages/admin/AdminClaims.tsx";
 import { AdminCustomersPage } from "./pages/admin/AdminCustomers.tsx";
 import { AdminDashboard } from "./pages/admin/AdminDashboard.tsx";
+import { AdminOutboxPage } from "./pages/admin/AdminOutbox.tsx";
+import { AdminCopilotPage, AdminFraudPage } from "./pages/admin/AdminAgents.tsx";
 import { AdminKnowledgePage } from "./pages/admin/AdminKnowledge.tsx";
 import { AdminPlansPage } from "./pages/admin/AdminPlans.tsx";
 import { AdminPoliciesPage } from "./pages/admin/AdminPolicies.tsx";
@@ -26,6 +28,7 @@ import { PolicyDetailPage, PolicyListPage } from "./pages/client/Policies.tsx";
 import { ProfilePage } from "./pages/client/Profile.tsx";
 import { QuoteDetailPage } from "./pages/client/QuoteDetail.tsx";
 import { QuoteNewPage } from "./pages/client/QuoteNew.tsx";
+import { UpdatesPage } from "./pages/client/Updates.tsx";
 import { AssistantPage } from "./pages/Assistant.tsx";
 import { LandingPage } from "./pages/Landing.tsx";
 import { LoginPage } from "./pages/Login.tsx";
@@ -89,6 +92,7 @@ export function AppRoutes() {
             <Route path="claims/:id" element={<ClaimDetailPage />} />
             <Route path="billing" element={<ClientBillingPage />} />
             <Route path="notifications" element={<NotificationsPage />} />
+            <Route path="updates" element={<UpdatesPage />} />
             <Route path="assistant" element={<AssistantPage />} />
             <Route path="plans" element={<ClientPlansPage />} />
             <Route path="profile" element={<ProfilePage />} />
@@ -111,6 +115,9 @@ export function AppRoutes() {
             <Route path="knowledge" element={<AdminKnowledgePage />} />
             <Route path="plans" element={<AdminPlansPage />} />
             <Route path="customers" element={<AdminCustomersPage />} />
+            <Route path="outbox" element={<AdminOutboxPage />} />
+            <Route path="fraud" element={<AdminFraudPage />} />
+            <Route path="copilot" element={<AdminCopilotPage />} />
             <Route path="*" element={<Navigate to="/admin" replace />} />
           </Route>
         </Route>

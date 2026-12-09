@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 UUID_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-IncidentSource = Literal["ASSISTANT_QUESTION", "CLAIM_DESCRIPTION", "CLAIM_DOCUMENT"]
+IncidentSource = Literal["ASSISTANT_QUESTION", "CLAIM_DESCRIPTION", "CLAIM_DOCUMENT", "AGENT_MESSAGE"]
 IncidentPattern = Literal[
     "IGNORE_INSTRUCTIONS",
     "ROLE_OVERRIDE",

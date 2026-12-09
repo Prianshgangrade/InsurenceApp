@@ -38,6 +38,9 @@ const NAV: Record<Role, NavItem[]> = {
     { to: "/admin/plans", label: "Plans" },
     { to: "/admin/customers", label: "Customers" },
     { to: "/admin/knowledge", label: "Knowledge" },
+    { to: "/admin/fraud", label: "Fraud watch" },
+    { to: "/admin/copilot", label: "Copilot" },
+    { to: "/admin/outbox", label: "Outbox" },
   ],
 };
 
@@ -64,6 +67,26 @@ function NotificationBell({ onNavigate }: { onNavigate: () => void }) {
       Notifications
       {count > 0 && (
         <span data-testid="unread-badge" className="animate-pop ml-1.5 inline-flex min-w-5 justify-center rounded-full bg-red-600 px-1.5 text-xs font-semibold text-white">
+          {count}
+        </span>
+      )}
+    </NavLink>
+  );
+}
+
+/** Unread agent updates (02 section 11), next to the notifications link (CLIENT). */
+function UpdatesLink({ onNavigate }: { onNavigate: () => void }) {
+  const unread = useQuery({
+    queryKey: ["agents", "updates", "unread-count"],
+    queryFn: () => api.agents.updates({ unread: true, page_size: 1 }),
+    refetchInterval: 30_000,
+  });
+  const count = unread.data?.unread_count ?? 0;
+  return (
+    <NavLink to="/client/updates" className={linkClass} onClick={onNavigate} aria-label={count > 0 ? `Updates, ${count} unread` : "Updates"}>
+      Updates
+      {count > 0 && (
+        <span data-testid="updates-badge" className="animate-pop ml-1.5 inline-flex min-w-5 justify-center rounded-full bg-teal-700 px-1.5 text-xs font-semibold text-white">
           {count}
         </span>
       )}
@@ -118,6 +141,7 @@ export function AppShell({ role }: { role: Role }) {
                     {item.label}
                   </NavLink>
                 ))}
+                {role === "CLIENT" && <UpdatesLink onNavigate={close} />}
                 {role === "CLIENT" && <NotificationBell onNavigate={close} />}
               </nav>
             </div>

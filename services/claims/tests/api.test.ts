@@ -461,3 +461,83 @@ describe("real Mongo repository factory", () => {
     expect(repo).toBeInstanceOf(MongoClaimsRepository);
   });
 });
+
+describe.each(BACKENDS)("%s: internal routes for the agents service", (backend) => {
+  const ctx = useBackend(backend);
+  /** A HEALTH policy with no deductible, so a small claim is fully payable. */
+  const smallPolicy = (c: ReturnType<typeof ctx>, product: "AUTO" | "HEALTH" | "HOME" = "HEALTH") =>
+    c.policy.add(activePolicy(ALICE_ID, { product_type: product, coverage_amount_inr: 500_000, deductible_inr: 0 }));
+
+  it("CLM-019: GET /internal/claims lists claims newest first, filtered by status and owner, key only", async () => {
+    const c = ctx();
+    const first = await submitClaim(c);
+    const second = await submitClaim(c, { claimed_amount_inr: 20_000 });
+    await c.call("post", `/claims/${first.id}/review`, "admin", {});
+    const all = await c.call("get", "/internal/claims", "internal");
+    expect(all.status).toBe(200);
+    expect(all.body.items.map((x: { id: string }) => x.id)).toEqual([second.id, first.id]);
+    const submitted = await c.call("get", "/internal/claims?status=SUBMITTED&limit=5", "internal");
+    expect(submitted.body.items.map((x: { id: string }) => x.id)).toEqual([second.id]);
+    const mine = await c.call("get", `/internal/claims?owner_user_id=${ALICE_ID}`, "internal");
+    expect(mine.body.items).toHaveLength(2);
+    const nobody = await c.call("get", `/internal/claims?owner_user_id=${ADMIN_ID}`, "internal");
+    expect(nobody.body.items).toEqual([]);
+    expect((await c.call("get", "/internal/claims?limit=201", "internal")).status).toBe(422);
+    expect((await c.call("get", "/internal/claims?status=NOPE", "internal")).status).toBe(422);
+    const noKey = await request(c.app).get("/internal/claims");
+    expect(noKey.status).toBe(401);
+  });
+
+  it("CLM-020: auto-approve moves a small SUBMITTED claim to APPROVED as SYSTEM, with payout and both events", async () => {
+    const c = ctx();
+    const policy = smallPolicy(c);
+    const claim = await submitClaim(c, { policy_id: policy.id, claimed_amount_inr: 20_000 });
+    const note = "Approved automatically by the admin copilot.";
+    const res = await c.call("post", `/internal/claims/${claim.id}/auto-approve`, "internal", { approved_amount_inr: 20_000, note });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: "APPROVED", approved_amount_inr: 20_000, reviewer_user_id: null });
+    expect(res.body.payout_id).toBe(c.billing.payouts.get(claim.id)?.id);
+    expect(res.body.status_history.slice(1)).toMatchObject([
+      { status: "UNDER_REVIEW", changed_by_user_id: null, note: "Reviewed automatically by the admin copilot." },
+      { status: "APPROVED", changed_by_user_id: null, note },
+    ]);
+    for (const type of ["CLAIM_UNDER_REVIEW", "CLAIM_APPROVED"]) {
+      expect(c.notify.ofType(type)).toMatchObject([{ actor_role: "SYSTEM", actor_user_id: null, recipient_user_id: ALICE_ID }]);
+    }
+    // a decided claim is not SUBMITTED any more
+    const again = await c.call("post", `/internal/claims/${claim.id}/auto-approve`, "internal", { approved_amount_inr: 20_000, note });
+    expect([again.status, again.body.error.code]).toEqual([409, "INVALID_STATE_TRANSITION"]);
+  });
+
+  it("CLM-020: auto-approve refuses over-limit, over-payable, non-SUBMITTED claims; a Billing failure leaves UNDER_REVIEW", async () => {
+    const c = ctx();
+    const note = "Approved automatically by the admin copilot.";
+    const auto = smallPolicy(c, "AUTO");
+    const overAuto = await submitClaim(c, { policy_id: auto.id, claimed_amount_inr: 5_001 });
+    const r1 = await c.call("post", `/internal/claims/${overAuto.id}/auto-approve`, "internal", { approved_amount_inr: 5_001, note });
+    expect([r1.status, r1.body.error.code]).toEqual([422, "AUTO_APPROVAL_LIMIT_EXCEEDED"]);
+    const atLimit = await submitClaim(c, { policy_id: auto.id, claimed_amount_inr: 5_000 });
+    const tooMuch = await c.call("post", `/internal/claims/${atLimit.id}/auto-approve`, "internal", { approved_amount_inr: 5_001, note });
+    expect([tooMuch.status, tooMuch.body.error.code]).toEqual([422, "APPROVED_AMOUNT_EXCEEDS_LIMIT"]);
+    const home = smallPolicy(c, "HOME");
+    const homeClaim = await submitClaim(c, { policy_id: home.id, claimed_amount_inr: 50_000 });
+    expect((await c.call("post", `/internal/claims/${homeClaim.id}/auto-approve`, "internal", { approved_amount_inr: 50_000, note })).status).toBe(200);
+    // the alice default AUTO policy has a 10,000 deductible: nothing is payable on a 5,000 claim
+    const deductible = await submitClaim(c, { claimed_amount_inr: 5_000 });
+    const zero = await c.call("post", `/internal/claims/${deductible.id}/auto-approve`, "internal", { approved_amount_inr: 1, note });
+    expect([zero.status, zero.body.error.code]).toEqual([422, "APPROVED_AMOUNT_EXCEEDS_LIMIT"]);
+    const reviewed = await reviewedClaim(c, { policy_id: home.id, claimed_amount_inr: 1_000 });
+    const r2 = await c.call("post", `/internal/claims/${reviewed.id}/auto-approve`, "internal", { approved_amount_inr: 1_000, note });
+    expect(r2.status).toBe(409);
+    expect((await c.call("post", "/internal/claims/55555555-5555-4555-8555-555555555555/auto-approve", "internal", { approved_amount_inr: 1, note })).status).toBe(404);
+    expect((await c.call("post", `/internal/claims/${atLimit.id}/auto-approve`, "internal", { approved_amount_inr: 1 })).status).toBe(422);
+
+    const health = smallPolicy(c);
+    const pending = await submitClaim(c, { policy_id: health.id, claimed_amount_inr: 9_000 });
+    c.billing.mode = "down";
+    const failed = await c.call("post", `/internal/claims/${pending.id}/auto-approve`, "internal", { approved_amount_inr: 9_000, note });
+    expect(failed.status).toBe(502);
+    const after = await c.call("get", `/claims/${pending.id}`, "admin");
+    expect(after.body.status).toBe("UNDER_REVIEW");
+  });
+});

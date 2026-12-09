@@ -86,6 +86,11 @@ def void_invoice(ctx: Ctx, policy_id: str) -> Row:
         return inv
 
 
+def list_invoices_due(ctx: Ctx, due_on_or_before, limit: int = 500) -> list[Row]:
+    with ctx.repo.transaction() as tx:
+        return tx.list_open_invoices_due(due_on_or_before, limit)
+
+
 # ---- public: invoices ----------------------------------------------------------------------------------------------
 def list_invoices(ctx: Ctx, user: CurrentUser, flt: InvoiceFilter, page: int, page_size: int):
     if not user.is_admin:

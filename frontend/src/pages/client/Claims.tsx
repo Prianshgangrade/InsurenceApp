@@ -3,7 +3,7 @@ import { type FormEvent, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { isApiError } from "../../api/client.ts";
 import { api } from "../../api/endpoints.ts";
-import type { Claim, ClaimStatus, ClaimSubmission, CreateClaimSubmissionRequest } from "../../api/types.ts";
+import type { Claim, ClaimDraft, ClaimStatus, ClaimSubmission, CreateClaimSubmissionRequest } from "../../api/types.ts";
 import {
   Async,
   Button,
@@ -32,6 +32,7 @@ import {
 import { displayNumber, formatDate, formatDateTime, formatInr, humanize, parseRupees, todayUtc } from "../../lib/format.ts";
 import { validateClaimFile } from "../../lib/files.ts";
 import { PAGE_SIZE, usePageState } from "../../lib/hooks.ts";
+import { ClaimHelper } from "../../components/AgentHelpers.tsx";
 import { ClaimStageNote, ClaimTimeline, ClaimTracker } from "../../components/journey/ClaimVisuals.tsx";
 import { DocumentSlot, DocumentsProgress, isComplete, SubmittedDocuments } from "../../components/journey/ClaimDocuments.tsx";
 import { StepHeader, StepTitle } from "../../components/journey/QuoteControls.tsx";
@@ -91,6 +92,18 @@ export function ClaimNewPage() {
   });
 
   const set = (patch: Partial<ClaimFormValues>) => setValues((v) => ({ ...v, ...patch }));
+
+  // The claim helper (agent B) proposes values; a field it left empty keeps what the client already typed.
+  function applyDraft(d: ClaimDraft) {
+    setErrors({});
+    set({
+      ...(d.policy_id ? { policy_id: d.policy_id } : {}),
+      ...(d.claim_type ? { claim_type: d.claim_type } : {}),
+      ...(d.incident_date ? { incident_date: d.incident_date } : {}),
+      ...(d.claimed_amount_inr !== null ? { claimed_amount_inr: String(d.claimed_amount_inr) } : {}),
+      description: d.description,
+    });
+  }
 
   function onContinue(e: FormEvent) {
     e.preventDefault();
@@ -183,6 +196,11 @@ export function ClaimNewPage() {
       <div className="max-w-3xl">
         <StepHeader steps={steps} label="Claim steps" />
 
+        {step === 1 && !noActive && (
+          <div className="mb-4">
+            <ClaimHelper policyId={values.policy_id} onApply={applyDraft} />
+          </div>
+        )}
         {step === 1 && (
           <form onSubmit={onContinue} noValidate className="space-y-4">
             {noActive && (

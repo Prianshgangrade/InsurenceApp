@@ -156,6 +156,14 @@
       "passes": true
     },
     {
+      "id": "NTF-014",
+      "service": "notify",
+      "role": "SYSTEM",
+      "description": "GET /internal/notifications/feed (call N): every user's notifications oldest first with an opaque cursor (`after`, `limit` 1..200); FeedItem has no read fields; reading marks nothing; bad cursor/limit -> 422; internal key required.",
+      "test_cmd": "cd services/notify && python -m pytest tests -q -k \"NTF_014\"",
+      "passes": true
+    },
+    {
       "id": "UWR-001",
       "service": "underwriting",
       "role": "SYSTEM",
@@ -452,6 +460,14 @@
       "passes": true
     },
     {
+      "id": "POL-025",
+      "service": "policy",
+      "role": "SYSTEM",
+      "description": "GET /internal/policies/expiring?end_on_or_before= (call S): stored ACTIVE policies with today <= end_date <= the date, end_date asc, {policy_id, owner_user_id, product_type, end_date}; missing/bad date -> 422.",
+      "test_cmd": "cd services/policy && python -m pytest tests -q -k \"POL_025\"",
+      "passes": true
+    },
+    {
       "id": "BIL-001",
       "service": "billing",
       "role": "SYSTEM",
@@ -596,6 +612,14 @@
       "passes": true
     },
     {
+      "id": "BIL-019",
+      "service": "billing",
+      "role": "SYSTEM",
+      "description": "GET /internal/invoices/due-soon?due_on_or_before= (call R): OPEN invoices due on or before the date, due_date asc, {invoice_id, policy_id, owner_user_id, amount_inr, due_date}; paid/void excluded; missing/bad date -> 422.",
+      "test_cmd": "cd services/billing && python -m pytest tests -q -k \"BIL_019\"",
+      "passes": true
+    },
+    {
       "id": "CLM-001",
       "service": "claims",
       "role": "SYSTEM",
@@ -737,6 +761,22 @@
       "role": "ADMIN",
       "description": "POST /claims/{id}/assessment re-runs the assessment (202); CLIENT 403, unknown claim 404, Rag failure 502.",
       "test_cmd": "cd services/claims && npm test -- -t \"CLM-018\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-019",
+      "service": "claims",
+      "role": "SYSTEM",
+      "description": "GET /internal/claims (call T) lists claims newest first, filtered by status and owner_user_id, limit 1..200; X-Internal-Key only.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-019\"",
+      "passes": true
+    },
+    {
+      "id": "CLM-020",
+      "service": "claims",
+      "role": "SYSTEM",
+      "description": "POST /internal/claims/{id}/auto-approve (call U, 04 §3.4): only SUBMITTED (409), claimed amount within the product limit AUTO 5,000 / HEALTH 25,000 / HOME 50,000 (422 AUTO_APPROVAL_LIMIT_EXCEEDED), amount within max payable (422); SUBMITTED -> UNDER_REVIEW -> APPROVED as SYSTEM with payout (E) and both events; a Billing failure leaves UNDER_REVIEW.",
+      "test_cmd": "cd services/claims && npm test -- -t \"CLM-020\"",
       "passes": true
     },
     {
@@ -897,6 +937,22 @@
       "role": "SYSTEM",
       "description": "Ban check (call M): a banned CLIENT gets 403 FORBIDDEN on the four AI routes; an active CLIENT and every ADMIN pass; other routes are never checked; an unreachable, slow or 5xx Security fails open.",
       "test_cmd": "cd services/gateway && npm test -- -t \"GWY-020\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-021",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "/agents routes go to the agents service: agent, conversations, updates and preferences CLIENT only; outbox ADMIN only; ban check on POST /agents/assistant/messages only; agents proxy timeout 30 s (others keep 10 s); 502 when agents is down.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-021\"",
+      "passes": true
+    },
+    {
+      "id": "GWY-022",
+      "service": "gateway",
+      "role": "SYSTEM",
+      "description": "Later agents' routes: claim helper and plan advisor CLIENT only and ban-checked (seven AI routes); fraud reports, copilot and security analyst ADMIN only.",
+      "test_cmd": "cd services/gateway && npm test -- -t \"GWY-022\"",
       "passes": true
     },
     {
@@ -1212,6 +1268,70 @@
       "passes": true
     },
     {
+      "id": "FE-040",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/assistant has a 'My policies & claims' tab (?mode=account; the documents assistant stays the default) that talks to the self-service agent (POST /agents/assistant/messages, keeps conversation_id): shows the reply, the referenced POL-/CLM-/INV-/PAY- numbers as links, document citations, and the refusal for a screened message.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-040\"",
+      "passes": true
+    },
+    {
+      "id": "FE-041",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/updates lists the agent's updates (newest first, unread marked, summary text, 'emailed (simulated)' badge), marks one / all read, and switches 'email me these updates' (GET/PUT /agents/preferences); the client nav shows the unread count.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-041\"",
+      "passes": true
+    },
+    {
+      "id": "FE-042",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/outbox lists the simulated emails (recipient user id, subject, body, time) from GET /agents/outbox, newest first, paged.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-042\"",
+      "passes": true
+    },
+    {
+      "id": "FE-043",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/claims/new has a claim helper: describe what happened, the agent's draft fills the form (policy, type, date, amount, description) for review, missing fields and notes are shown; a screened message shows the refusal.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-043\"",
+      "passes": true
+    },
+    {
+      "id": "FE-044",
+      "service": "frontend",
+      "role": "CLIENT",
+      "description": "/client/plans has a plan advisor: describe your needs, see the understood requirements, the recommended plans and the explanation, or what is missing.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-044\"",
+      "passes": true
+    },
+    {
+      "id": "FE-045",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/fraud lists fraud reports (claim number link, level, score, signals, explanation), filters by level, re-scans one; /admin/claims/:id shows the claim's fraud report.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-045\"",
+      "passes": true
+    },
+    {
+      "id": "FE-046",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/copilot shows on/off and the per-product limits, the decisions (auto-approved / left for admin with reasons), and Run now with its counts.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-046\"",
+      "passes": true
+    },
+    {
+      "id": "FE-047",
+      "service": "frontend",
+      "role": "ADMIN",
+      "description": "/admin/security shows the security analyst's suggestions (suggestion, score, reasons, draft ban reason, link to the person); banning stays the ADMIN's action.",
+      "test_cmd": "cd frontend && npm test -- -t \"FE-047\"",
+      "passes": true
+    },
+    {
       "id": "RAG-001",
       "service": "rag",
       "role": "SYSTEM",
@@ -1444,6 +1564,14 @@
       "passes": true
     },
     {
+      "id": "SEC-008",
+      "service": "security",
+      "role": "SYSTEM",
+      "description": "Incident source AGENT_MESSAGE (from agents, call Q) is accepted, filterable and never merged; an older security.sqlite3 is migrated on bootstrap (wider CHECK, rows kept).",
+      "test_cmd": "cd services/security && python -m pytest tests -q -k \"SEC_008\"",
+      "passes": true
+    },
+    {
       "id": "RAG-015",
       "service": "rag",
       "role": "CLIENT",
@@ -1577,6 +1705,198 @@
       "role": "SYSTEM",
       "description": "Incident reports (call L) are best-effort: Security down or slow never changes a response; the report carries a redacted snippet, never the original text, and screened text never reaches logs or events.",
       "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_031\"",
+      "passes": true
+    },
+    {
+      "id": "RAG-032",
+      "service": "rag",
+      "role": "SYSTEM",
+      "description": "GET /internal/claim-assessments/{claim_id} (call V) returns the same ClaimAssessment as the ADMIN route; 404 when none; X-Internal-Key only.",
+      "test_cmd": "cd services/rag && python -m pytest tests -q -k \"RAG_032\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-001",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "GET /health: 200 {service:'agents', checks:{store}} / 503 DOWN; every other route needs X-Internal-Key; identity guard; uniform error shape (02 section 11).",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_001\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-002",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "RBAC and validation: agent, conversations, updates and preferences are CLIENT-only and own-only (ADMIN 403); outbox ADMIN-only; unknown fields / message 1..1000 / bad ids -> 422; another user's conversation -> 404.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_002\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-003",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Pure facts layer (04 section 10.3-10.4): display numbers, en-IN rupees, projections without ids or client text, fact guard (unknown numbers, amounts, dates or > 2000 chars fail; UUIDs swapped), references, deterministic renderer.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_003\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-004",
+      "service": "agents",
+      "role": "CLIENT",
+      "description": "Rule planner turn: routing table; tools read on behalf of the caller with the caller's X-User-Id/X-User-Role/X-Request-Id; another user's record -> not found; document answers with citations; escalation -> CANNOT_HELP; a failing tool still answers.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_004\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-005",
+      "service": "agents",
+      "role": "CLIENT",
+      "description": "Message redacted (PII) then screened: a hit -> 422 on `message`, AGENT_MESSAGE incident with redacted snippet, no tool/model call, nothing stored, no event; the screen gives the same result as rag's on a shared phrase list.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_005\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-006",
+      "service": "agents",
+      "role": "CLIENT",
+      "description": "Foundry planner: tool calling with the caller's rights and neutralised projections; hallucinated numbers/amounts/dates replaced by the rendered tool results (guard REPLACED); <= 4 model calls and <= 6 tool calls; unknown tool -> unavailable; model down 502, timeout 504.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_006\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-007",
+      "service": "agents",
+      "role": "CLIENT",
+      "description": "Conversations: last messages fed to the model as history; list/read own conversations; one AGENT_TURN_COMPLETED event per answered turn with tool names only (no message text, no tool results, no PII).",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_007\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-008",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Update loop feed (call N): first run only moves the cursor; the eight feed kinds become updates for their user with fixed texts; other kinds skipped; exactly once (dedup key) even on replay; Notify down loses nothing.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_008\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-009",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Reminders (calls R, S): invoice due within 3 days; policy ending in 8..30 days -> 30-day reminder, <= 7 days -> 7-day only; each once; one failing peer skips only its step; internal calls carry no user headers.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_009\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-010",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Email summary: the record is read on behalf of the update's recipient (CLIENT), the model writes the summary from the projection, the fact guard checks it; model failure / guard failure -> the fixed text (summary_writer template); no model -> no record read.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_010\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-011",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Simulated email: one outbox row + one RFC 5322 .eml in AGENTS_MAIL_DIR per update, To user-<id>@example.invalid; emails turned off -> email OFF, no row/file/event; AGENT_UPDATE_EMAILED without text; ADMIN outbox filter by recipient.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_011\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-012",
+      "service": "agents",
+      "role": "CLIENT",
+      "description": "Updates API: own updates newest first with unread_count, unread filter, mark one read (idempotent, other user's 404), read-all; preferences default email_updates true, PUT saves.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_012\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-013",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Privacy and loop: message text, replies and tool results never reach the logs; no PII in the store; the update loop thread runs when AGENTS_POLL_SECONDS > 0 and not at all when 0.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_013\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-014",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Claim helper pure rules (04 §10.8): amount / date / keyword reading, the model's extraction kept only where the message supports it, policy choice, checks that drop a value with a fixed note.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_014\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-015",
+      "service": "agents",
+      "role": "CLIENT",
+      "description": "POST /agents/claim-helper/drafts: reads the caller's ACTIVE policies on their behalf, returns a ClaimDraft (redacted description, missing fields, notes), screened message 422 + incident, nothing stored, AGENT_CLAIM_DRAFTED with no text; Foundry extraction cannot invent values.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_015\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-016",
+      "service": "agents",
+      "role": "CLIENT",
+      "description": "Plan advisor (04 §10.9): rule extraction of product, cover, budget and priorities; range check; Policy's POST /plans/recommend called on behalf of the caller; template explanation; missing fields; screen; AGENT_PLAN_ADVISED.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_016\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-017",
+      "service": "agents",
+      "role": "CLIENT",
+      "description": "Plan advisor with Foundry: model extraction checked against the message; model explanation passes the fact guard or is replaced by the template (guard REPLACED); no ids reach the model.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_017\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-018",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Fraud watch pure signals (04 §10.10): EARLY_CLAIM, NEAR_COVERAGE_LIMIT, FREQUENT_CLAIMS, DUPLICATE_INCIDENT, LATE_REPORT, assessment verdicts and warnings; score cap 100; levels LOW/MEDIUM/HIGH; details without claim text.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_018\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-019",
+      "service": "agents",
+      "role": "ADMIN",
+      "description": "Fraud reports: the admin pass scans open claims through internal routes only, rescans while the assessment is NONE/RUNNING, list by score / read / re-scan one claim (ADMIN headers), guarded model explanation with no claim text.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_019\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-020",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Copilot pure decision (04 §10.11): inclusive per-product limits, nothing payable, assessment, fraud level, standing; WAIT on missing information (fail-closed); all reasons collected; the approval note.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_020\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-021",
+      "service": "agents",
+      "role": "ADMIN",
+      "description": "Copilot in the admin pass: approves through Claims' internal route only when clear, one final decision per claim, LEFT_FOR_ADMIN with reasons, waits on peer failures, CLAIMS_REFUSED, AGENT_COPILOT_DECIDED, AGENTS_COPILOT_ENABLED=false switches it off.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_021\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-022",
+      "service": "agents",
+      "role": "ADMIN",
+      "description": "Security analyst (04 §10.12): pure scores and suggestions (SUGGEST_BAN / WATCH / LIKELY_FALSE_ALARM) with a draft ban reason; reads with the ADMIN's headers, never the snippet, no model, bans nobody.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_022\"",
+      "passes": true
+    },
+    {
+      "id": "AGT-023",
+      "service": "agents",
+      "role": "SYSTEM",
+      "description": "Roles on the later agents' routes: claim helper and plan advisor CLIENT only; fraud, copilot and analyst ADMIN only; 401 without identity; query validation 422.",
+      "test_cmd": "cd services/agents && python -m pytest tests -q -k \"AGT_023\"",
       "passes": true
     },
     {

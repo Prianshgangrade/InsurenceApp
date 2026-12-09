@@ -7,6 +7,7 @@ import { api } from "../../api/endpoints.ts";
 import type { IncidentStatus, StandingStatus } from "../../api/types.ts";
 import { IncidentsTable, SNIPPET_CAPTION, useDismissIncident } from "../../components/SecurityParts.tsx";
 import { Async, Card, EmptyState, PageHeader, Pagination, SelectField, StatusBadge, tableClasses as t } from "../../components/ui.tsx";
+import { AnalystSuggestions } from "./AdminAgents.tsx";
 import { shortId } from "../../domain/securityRules.ts";
 import { formatDateTime } from "../../lib/format.ts";
 import { PAGE_SIZE, usePageState } from "../../lib/hooks.ts";
@@ -126,6 +127,7 @@ export function AdminSecurityPage() {
         subtitle="Inputs that tripped the prompt-injection screen, and the people behind them. You decide what happens: dismiss a false alarm, or open a person to ban them."
       />
       <div className="space-y-6">
+        <AnalystSuggestions />
         <Incidents />
         <People />
       </div>

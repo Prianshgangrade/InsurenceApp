@@ -144,7 +144,10 @@ def test_NTF_012_bootstrap_creates_the_03_indexes_and_is_idempotent():
             "actor_created": [("actor_user_id", 1), ("created_at", -1)],
             "event_type_created": [("event_type", 1), ("created_at", -1)],
         },
-        "notifications": {"user_read_created": [("user_id", 1), ("read", 1), ("created_at", -1)]},
+        "notifications": {
+            "user_read_created": [("user_id", 1), ("read", 1), ("created_at", -1)],
+            "created_id_asc": [("created_at", 1), ("_id", 1)],  # the feed (03 section 10 note, 02 section 6)
+        },
     }
     for collection, wanted in expected.items():
         info = asyncio.run(mock["notify_db"][collection].index_information())

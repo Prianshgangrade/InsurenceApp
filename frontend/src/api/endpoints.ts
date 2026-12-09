@@ -3,8 +3,23 @@
 import { readFileBytes } from "../lib/files.ts";
 import { http, isApiError } from "./client.ts";
 import type {
+  AgentPreferences,
+  AgentReply,
+  AgentUpdate,
+  AgentUpdatePage,
   Assessment,
+  Conversation,
+  ConversationSummary,
+  OutboxEmail,
   AuditEvent,
+  BanSuggestion,
+  ClaimDraft,
+  CopilotDecision,
+  CopilotRun,
+  CopilotStatus,
+  FraudLevel,
+  FraudReport,
+  PlanAdvice,
   CustomerSummary,
   AuthToken,
   BillingSummary,
@@ -180,6 +195,40 @@ export const api = {
     user: (userId: UUID) => http.get<UserSecurityRecord>(`/security/users/${userId}`),
     ban: (userId: UUID, reason: string) => http.post<UserStanding>(`/security/users/${userId}/ban`, { reason }),
     unban: (userId: UUID, reason: string | null) => http.post<UserStanding>(`/security/users/${userId}/unban`, { reason }),
+  },
+  /** The self-service agent and its updates (02 section 11). CLIENT, except the outbox (ADMIN). */
+  agents: {
+    sendMessage: (message: string, conversation_id?: UUID | null) =>
+      http.post<AgentReply>("/agents/assistant/messages", conversation_id ? { conversation_id, message } : { message }),
+    conversations: (q: PageParams = {}) => http.get<Page<ConversationSummary>>("/agents/assistant/conversations", q),
+    conversation: (id: UUID) => http.get<Conversation>(`/agents/assistant/conversations/${id}`),
+    updates: (q: PageParams & { unread?: boolean } = {}) => http.get<AgentUpdatePage>("/agents/updates", q),
+    markRead: (id: UUID) => http.post<AgentUpdate>(`/agents/updates/${id}/read`, {}),
+    readAll: () => http.post<{ updated: number }>("/agents/updates/read-all", {}),
+    preferences: () => http.get<AgentPreferences>("/agents/preferences"),
+    setPreferences: (email_updates: boolean) => http.put<AgentPreferences>("/agents/preferences", { email_updates }),
+    outbox: (q: PageParams & { recipient_user_id?: UUID } = {}) => http.get<Page<OutboxEmail>>("/agents/outbox", q),
+    // ---- later agents (02 section 11.1, 11.2) ----
+    draftClaim: (message: string, policy_id?: UUID | null) =>
+      http.post<ClaimDraft>("/agents/claim-helper/drafts", policy_id ? { message, policy_id } : { message }),
+    planAdvice: (message: string, product_type?: ProductType | null) =>
+      http.post<PlanAdvice>("/agents/plan-advisor/advice", product_type ? { message, product_type } : { message }),
+    fraudReports: (q: PageParams & { level?: FraudLevel } = {}) => http.get<Page<FraudReport>>("/agents/fraud/reports", q),
+    /** `null` = no report yet (404). */
+    fraudReport: async (claimId: UUID): Promise<FraudReport | null> => {
+      try {
+        return await http.get<FraudReport>(`/agents/fraud/reports/${claimId}`);
+      } catch (e) {
+        if (isApiError(e) && e.status === 404) return null;
+        throw e;
+      }
+    },
+    scanClaim: (claimId: UUID) => http.post<FraudReport>(`/agents/fraud/reports/${claimId}/scan`, {}),
+    copilot: () => http.get<CopilotStatus>("/agents/copilot"),
+    runCopilot: () => http.post<CopilotRun>("/agents/copilot/run", {}),
+    copilotDecisions: (q: PageParams & { decision?: CopilotDecision["decision"] } = {}) =>
+      http.get<Page<CopilotDecision>>("/agents/copilot/decisions", q),
+    banSuggestions: () => http.get<{ items: BanSuggestion[]; generated_at: string }>("/agents/security-analyst/suggestions"),
   },
   audit: {
     list: (
