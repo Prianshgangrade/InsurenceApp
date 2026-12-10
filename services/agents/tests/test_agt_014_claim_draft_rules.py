@@ -86,3 +86,23 @@ def test_AGT_014_policy_choice_and_checks():
     empty = CD.build_draft({"product_type": None, "claim_type": None, "incident_date": None,
                             "claimed_amount_inr": None}, [], None, TODAY)  # fmt: skip
     assert empty["missing"] == ["policy", "claim_type", "incident_date", "claimed_amount_inr"]
+
+
+def test_AGT_014_policy_named_by_its_number():
+    """With several ACTIVE policies of the same product, a POL- number in the message picks the policy."""
+    a = {**AUTO, "id": "6a48f5ac-0000-4000-8000-000000000001", "policy_number": "POL-6A48F5AC"}
+    b = {**AUTO, "id": "1b2c3d4e-0000-4000-8000-000000000002", "policy_number": "POL-1B2C3D4E"}
+    base = {"product_type": "AUTO", "claim_type": "ACCIDENT", "incident_date": "2026-12-08",
+            "claimed_amount_inr": 18_000}  # fmt: skip
+    assert CD.policy_numbers_in("my policy is pol-6a48f5ac.") == {"POL-6A48F5AC"}
+
+    named = CD.build_draft(base, [a, b], None, TODAY, "hit on 2026-12-08, ₹18,000, my policy is POL-6A48F5AC")
+    assert (named["policy_number"], named["missing"], named["notes"]) == ("POL-6A48F5AC", [], [])
+    unnamed = CD.build_draft(base, [a, b], None, TODAY, "hit on 2026-12-08, ₹18,000")
+    assert unnamed["policy_id"] is None and unnamed["notes"] == [CD.NOTE_CHOOSE_POLICY]
+    unknown = CD.build_draft(base, [a, b], None, TODAY, "my policy is POL-DEADBEEF")
+    assert unknown["policy_id"] is None and unknown["notes"] == [CD.NOTE_NUMBER_UNKNOWN, CD.NOTE_CHOOSE_POLICY]
+    only_one = CD.build_draft(base, [a], None, TODAY, "my policy is POL-DEADBEEF")  # still falls back, with the note
+    assert only_one["policy_number"] == "POL-6A48F5AC" and only_one["notes"] == [CD.NOTE_NUMBER_UNKNOWN]
+    given = CD.build_draft(base, [a, b], b, TODAY, "my policy is POL-6A48F5AC")  # the form's own choice wins
+    assert given["policy_number"] == "POL-1B2C3D4E"

@@ -96,7 +96,7 @@ class ClientAgents:
                 extracted, drafter = CD.check_model(raw, clean, today), "foundry"
         if extracted is None:
             extracted = CD.extract_rules(clean, today)
-        draft = CD.build_draft(extracted, active, given, today)
+        draft = CD.build_draft(extracted, active, given, today, clean)
         draft.update(description=clean.strip()[:2000], drafter=drafter, pii_removed=pii_removed)
         _emit(self.agent, "AGENT_CLAIM_DRAFTED", user_id, "The claim helper drafted a claim form",
               {"drafter": drafter, "missing": draft["missing"], "pii_removed": pii_removed}, rid)  # fmt: skip

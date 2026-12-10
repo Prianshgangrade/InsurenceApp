@@ -1,0 +1,32 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 296 >>
+stream
+BT /F1 12 Tf 50 780 Td 16 TL (GOVERNMENT OF INDIA - IDENTITY CARD \(demo copy for a test system\)) Tj T* (Name: Bob Example) Tj T* (Date of birth: 1990-04-12) Tj T* (ID number: DEMO-4521-7788) Tj T* (Photo: [photo of the card holder]) Tj T* (Issued: 2019-06-01   Valid until: 2029-05-31) Tj T* ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000588 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+658
+%%EOF

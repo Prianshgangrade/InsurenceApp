@@ -1,6 +1,7 @@
 """The claim filing helper's rules (04 §10.8). Pure: extraction by keywords, the check of the model's extraction, the
 choice of policy and the checks that drop a value with a fixed note."""
 
+import re
 from datetime import date
 from typing import Any
 
@@ -15,6 +16,18 @@ NOTE_NOT_ACTIVE = "That policy is not active, so a claim cannot be filed on it."
 NOTE_FUTURE = "The date you gave is in the future, so it was left out."
 NOTE_OUTSIDE = "The date you gave is outside the policy's cover period, so it was left out."
 NOTE_OVER_COVER = "The amount is more than the policy's cover, so it was left out."
+NOTE_NUMBER_UNKNOWN = "The policy number you gave is not one of your active policies."
+
+_POLICY_NUMBER = re.compile(r"\bPOL-([0-9A-F]{8})\b", re.IGNORECASE)
+
+
+def policy_numbers_in(message: str) -> set[str]:
+    """The POL- display numbers the client wrote (normalised to upper case)."""
+    return {f"POL-{m.upper()}" for m in _POLICY_NUMBER.findall(message)}
+
+
+def _number_of(policy: dict[str, Any]) -> str:
+    return policy.get("policy_number") or "POL-" + policy["id"].replace("-", "")[:8].upper()
 
 
 def extract_rules(message: str, today: date) -> dict[str, Any]:
@@ -44,26 +57,37 @@ def check_model(raw: dict[str, Any], message: str, today: date) -> dict[str, Any
 
 
 def choose_policy(
-    active: list[dict[str, Any]], given: dict[str, Any] | None, product: str | None
+    active: list[dict[str, Any]], given: dict[str, Any] | None, product: str | None, named: set[str] | None = None
 ) -> tuple[dict[str, Any] | None, list[str]]:
     if given is not None:
         if given.get("status") != "ACTIVE":
             return None, [NOTE_NOT_ACTIVE]
         return given, []
+    notes: list[str] = []
+    if named:
+        matches = [p for p in active if _number_of(p) in named]
+        if len(matches) == 1:
+            return matches[0], []
+        if not matches:
+            notes.append(NOTE_NUMBER_UNKNOWN)
     if len(active) == 1:
-        return active[0], []
+        return active[0], notes
     of_product = [p for p in active if p.get("product_type") == product] if product else []
     if len(of_product) == 1:
-        return of_product[0], []
-    return None, [NOTE_CHOOSE_POLICY]
+        return of_product[0], notes
+    return None, [*notes, NOTE_CHOOSE_POLICY]
 
 
 def build_draft(
-    extracted: dict[str, Any], active: list[dict[str, Any]], given: dict[str, Any] | None, today: date
+    extracted: dict[str, Any],
+    active: list[dict[str, Any]],
+    given: dict[str, Any] | None,
+    today: date,
+    message: str = "",
 ) -> dict[str, Any]:
     """-> the ClaimDraft fields policy_id, policy_number, claim_type, incident_date, claimed_amount_inr, missing,
     notes (description, drafter and pii_removed are added by the caller)."""
-    policy, notes = choose_policy(active, given, extracted.get("product_type"))
+    policy, notes = choose_policy(active, given, extracted.get("product_type"), policy_numbers_in(message))
     incident = extracted.get("incident_date")
     amount = extracted.get("claimed_amount_inr")
     if incident is not None:
