@@ -4,6 +4,7 @@ import { readFileBytes } from "../lib/files.ts";
 import { http, isApiError } from "./client.ts";
 import type {
   AgentPreferences,
+  MemoryNote,
   AgentReply,
   AgentUpdate,
   AgentUpdatePage,
@@ -201,10 +202,18 @@ export const api = {
     sendMessage: (message: string, conversation_id?: UUID | null) =>
       http.post<AgentReply>("/agents/assistant/messages", conversation_id ? { conversation_id, message } : { message }),
     conversations: (q: PageParams = {}) => http.get<Page<ConversationSummary>>("/agents/assistant/conversations", q),
+    // the open chat assistant (04 section 10.15), CLIENT and ADMIN
+    chatSend: (message: string, conversation_id?: UUID | null) =>
+      http.post<AgentReply>("/agents/chat/messages", conversation_id ? { conversation_id, message } : { message }),
+    chatConversations: (q: PageParams = {}) => http.get<Page<ConversationSummary>>("/agents/chat/conversations", q),
+    chatConversation: (id: UUID) => http.get<Conversation>(`/agents/chat/conversations/${id}`),
     conversation: (id: UUID) => http.get<Conversation>(`/agents/assistant/conversations/${id}`),
     updates: (q: PageParams & { unread?: boolean } = {}) => http.get<AgentUpdatePage>("/agents/updates", q),
     markRead: (id: UUID) => http.post<AgentUpdate>(`/agents/updates/${id}/read`, {}),
     readAll: () => http.post<{ updated: number }>("/agents/updates/read-all", {}),
+    memory: () => http.get<{ items: MemoryNote[]; enabled: boolean }>("/agents/memory"),
+    forgetNote: (id: UUID) => http.post<{ deleted: number }>(`/agents/memory/${id}/forget`, {}),
+    forgetAllNotes: () => http.post<{ deleted: number }>("/agents/memory/forget-all", {}),
     preferences: () => http.get<AgentPreferences>("/agents/preferences"),
     setPreferences: (email_updates: boolean) => http.put<AgentPreferences>("/agents/preferences", { email_updates }),
     outbox: (q: PageParams & { recipient_user_id?: UUID } = {}) => http.get<Page<OutboxEmail>>("/agents/outbox", q),

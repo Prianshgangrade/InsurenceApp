@@ -7,6 +7,7 @@ import { AskProvider } from "../ask/AskContext.tsx";
 import { homeFor, useAuth, useUser } from "../auth/AuthContext.tsx";
 import { BRAND } from "../content/copy.ts";
 import { HeaderAsk } from "./AskBar.tsx";
+import { ChatWidget } from "./ChatWidget.tsx";
 import { ToastProvider } from "./Toast.tsx";
 import { Badge, Button } from "./ui.tsx";
 
@@ -157,6 +158,7 @@ export function AppShell({ role }: { role: Role }) {
               <p>{BRAND.demoNote}</p>
             </div>
           </footer>
+          <ChatWidget />
         </div>
       </ToastProvider>
     </AskProvider>

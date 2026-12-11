@@ -561,6 +561,13 @@ export interface AgentReply {
   planner: "foundry" | "rules";
   guard: "PASSED" | "REPLACED";
   pii_removed: string[];
+  memories_used: number;
+}
+export interface MemoryNote {
+  id: UUID;
+  kind: "PREFERENCE" | "INTEREST" | "CONTEXT";
+  text: string;
+  created_at: ISODateTime;
 }
 export interface ConversationMessage {
   id: UUID;
@@ -572,7 +579,7 @@ export interface ConversationMessage {
 }
 export interface ConversationSummary {
   id: UUID;
-  agent: "self_service";
+  agent: "self_service" | "chat";
   title: string;
   message_count: number;
   created_at: ISODateTime;

@@ -5,6 +5,7 @@ import { isApiError } from "../api/client.ts";
 import { api } from "../api/endpoints.ts";
 import type { AgentReference, AgentReply } from "../api/types.ts";
 import { mergeKinds, redact } from "../lib/redact.ts";
+import { MemoryPanel } from "./MemoryPanel.tsx";
 import { Button, Card, ErrorNotice, Notice, TextAreaField } from "./ui.tsx";
 
 export const MESSAGE_MIN = 1;
@@ -128,6 +129,7 @@ export function AgentChat() {
             ))}
           </ul>
         </Card>
+        <MemoryPanel />
       </aside>
     </div>
   );
@@ -155,6 +157,11 @@ export function AgentReplyView({ reply }: { reply: AgentReply }) {
             {reply.reply}
           </p>
         </div>
+      )}
+      {reply.memories_used > 0 && (
+        <p data-testid="memories-used" className="text-xs text-slate-500">
+          Used {reply.memories_used} {reply.memories_used === 1 ? "note" : "notes"} from earlier chats to answer.
+        </p>
       )}
       {reply.references.length > 0 && (
         <div>

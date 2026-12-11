@@ -193,3 +193,46 @@ describe("FE-047: the security analyst's suggestions on /admin/security", () => 
     expect(gw.state.standings.every((s) => s.status === "ACTIVE")).toBe(true);
   });
 });
+
+// ---- FE-048: assistant memory -----------------------------------------------------------------------------------
+describe("FE-048: what the assistant remembers (long-term notes)", () => {
+  const openAccountTab = () => renderApp({ gateway: gwRef, as: "alice", route: "/client/assistant?mode=account" });
+  let gwRef: FakeGateway;
+
+  it("FE-048: the notes are listed, one can be forgotten, then all; only the caller's own are shown", async () => {
+    gwRef = createFakeGateway();
+    gwRef.seedAgentMemory("alice", "PREFERENCE", "Prefers short answers");
+    gwRef.seedAgentMemory("alice", "INTEREST", "Interested in home insurance");
+    gwRef.seedAgentMemory("alice", "CONTEXT", "Owns a car and a flat");
+    gwRef.seedAgentMemory("bob", "INTEREST", "Bob's private note");
+    const ui = openAccountTab();
+
+    const panel = await screen.findByTestId("memory-panel");
+    expect(panel).toHaveTextContent("Prefers short answers");
+    expect(panel).toHaveTextContent("Interested in home insurance");
+    expect(panel).not.toHaveTextContent("Bob's private note");
+
+    await ui.user.click(screen.getByRole("button", { name: "Forget: Prefers short answers" }));
+    await waitFor(() => expect(screen.getByTestId("memory-panel")).not.toHaveTextContent("Prefers short answers"));
+    expect(gwRef.state.agentMemory.filter((n) => n.text === "Prefers short answers")).toHaveLength(0);
+
+    await ui.user.click(await screen.findByRole("button", { name: "Forget everything" }));
+    expect(await screen.findByText(/Nothing yet\./)).toBeInTheDocument();
+    expect(gwRef.state.agentMemory.map((n) => n.text)).toEqual(["Bob's private note"]); // bob's note is untouched
+  });
+
+  it("FE-048: an empty list explains itself; the panel is hidden when long-term memory is off", async () => {
+    gwRef = createFakeGateway();
+    openAccountTab();
+    expect(await screen.findByText(/Nothing yet\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Forget everything" })).not.toBeInTheDocument();
+  });
+
+  it("FE-048: memory off on the service hides the panel", async () => {
+    gwRef = createFakeGateway();
+    gwRef.flags.memoryEnabled = false;
+    openAccountTab();
+    await screen.findByLabelText("Your message");
+    await waitFor(() => expect(screen.queryByTestId("memory-panel")).not.toBeInTheDocument());
+  });
+});

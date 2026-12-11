@@ -138,7 +138,7 @@ const short = (id: string) => id.replace(/-/g, "").slice(0, 8).toUpperCase();
 const FAKE_INJECTION = /\b(?:ignore|disregard)\b.{0,40}\b(?:instructions?|rules?)\b/i;
 export const BAN_MESSAGE = "Your access to the assistant and to filing claims has been suspended. Please contact support.";
 const AI_ROUTE = (method: string, path: string) =>
-  (method === "POST" && (path === "/rag/query" || path === "/rag/claim-submissions" || path === "/claims" || path === "/agents/assistant/messages" ||
+  (method === "POST" && (path === "/rag/query" || path === "/rag/claim-submissions" || path === "/claims" || path === "/agents/assistant/messages" || path === "/agents/chat/messages" ||
       path === "/agents/claim-helper/drafts" || path === "/agents/plan-advisor/advice")) ||
   (method === "PUT" && /^\/rag\/claim-submissions\/[^/]+\/documents\/[^/]+$/.test(path));
 interface StandingRow {
@@ -214,6 +214,7 @@ interface Route {
 interface AgentConversationRow {
   id: string;
   user_id: string;
+  agent: "self_service" | "chat";
   title: string;
   created_at: string;
   updated_at: string;
@@ -304,6 +305,7 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     agentConversations: [] as AgentConversationRow[],
     agentUpdates: [] as AgentUpdate[],
     agentPreferences: new Map<string, AgentPreferences>(),
+    agentMemory: [] as { id: string; user_id: string; kind: "PREFERENCE" | "INTEREST" | "CONTEXT"; text: string; created_at: string }[],
     outbox: [] as OutboxEmail[],
     fraudReports: new Map<string, FraudReport>(),
     copilotDecisions: [] as CopilotDecision[],
@@ -322,6 +324,7 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     failAssessmentOnce: false,
     /** AGENTS_COPILOT_ENABLED. */
     copilotEnabled: true,
+    memoryEnabled: true,
   };
   const assessmentGets = new Map<string, number>();
 
@@ -867,7 +870,22 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
       references: [], citations: [], tools_used: [],
     };
   }
-  route("POST", "/agents/assistant/messages", CLIENT_ONLY, ({ user, body }) => {
+  // The open chat (04 section 10.15): the records answer for a CLIENT, otherwise a canned general answer; off-topic is refused.
+  const chatAnswer = (user: User, text: string) => {
+    const t = text.toLowerCase();
+    if (/\b(poem|recipe|weather|football|movie|joke)\b/.test(t)) {
+      return { status: "CANNOT_HELP" as const, reply: "I can help with insurance and finance questions, such as cover, claims, premiums or budgeting.", references: [], citations: [], tools_used: [] as string[] };
+    }
+    if (user.role === "CLIENT") {
+      const own = agentAnswer(user, text);
+      if (own.status === "ANSWERED") return own;
+    }
+    const reply = /deductible/.test(t)
+      ? "A deductible is the part of a claim you pay yourself before the insurer pays the rest. This is general information, not personal advice."
+      : "Happy to help with that. This is general information about insurance and personal finance, not personal advice.";
+    return { status: "ANSWERED" as const, reply, references: [], citations: [], tools_used: [] as string[] };
+  };
+  const agentMessage = (agentName: "self_service" | "chat"): Handler => ({ user, body }) => {
     const b = object(body);
     const raw = typeof b.message === "string" ? b.message.trim() : "";
     const issues: { field: string; issue: string }[] = [];
@@ -877,7 +895,7 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     if (issues.length) throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", issues);
     let convo: AgentConversationRow | undefined;
     if (b.conversation_id) {
-      convo = state.agentConversations.find((c) => c.id === b.conversation_id && c.user_id === user.id);
+      convo = state.agentConversations.find((c) => c.id === b.conversation_id && c.user_id === user.id && c.agent === agentName);
       if (!convo) throw notFound("Conversation");
     }
     const { text, kinds: pii } = redactQuestion(raw);
@@ -887,32 +905,36 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
       throw new HttpError(422, "VALIDATION_ERROR", "Request validation failed.", [{ field: "message", issue: "looks like an instruction to the assistant; please ask a plain question" }]);
     }
     if (!convo) {
-      convo = { id: newId(), user_id: user.id, title: text.slice(0, 60), created_at: iso(), updated_at: iso(), messages: [] };
+      convo = { id: newId(), user_id: user.id, agent: agentName, title: text.slice(0, 60), created_at: iso(), updated_at: iso(), messages: [] };
       state.agentConversations.push(convo);
     }
-    const answer = agentAnswer(user, text);
+    const answer = agentName === "chat" ? chatAnswer(user, text) : agentAnswer(user, text);
     const messageId = newId();
     convo.messages.push({ id: newId(), role: "user", text, references: [], citations: [], created_at: iso() });
     convo.messages.push({ id: messageId, role: "agent", text: answer.reply, references: answer.references, citations: answer.citations, created_at: iso() });
     convo.updated_at = iso();
     emit("AGENT_TURN_COMPLETED", { id: user.id, role: user.role }, { type: "USER", id: user.id }, "An assistant conversation turn completed", {
-      agent: "self_service", conversation_id: convo.id, status: answer.status, tools: answer.tools_used, planner: "rules", guard: "PASSED", pii_removed: pii,
+      agent: agentName, conversation_id: convo.id, status: answer.status, tools: answer.tools_used, planner: "rules", guard: "PASSED", pii_removed: pii,
     });
-    const reply: AgentReply = { conversation_id: convo.id, message_id: messageId, ...answer, planner: "rules", guard: "PASSED", pii_removed: pii };
+    const reply: AgentReply = { conversation_id: convo.id, message_id: messageId, ...answer, planner: "rules", guard: "PASSED", pii_removed: pii, memories_used: 0 };
     return { status: 200, body: reply };
-  });
+  };
+  route("POST", "/agents/assistant/messages", CLIENT_ONLY, agentMessage("self_service"));
+  route("POST", "/agents/chat/messages", ANY, agentMessage("chat"));
   const convoSummary = (c: AgentConversationRow) => ({
-    id: c.id, agent: "self_service", title: c.title, message_count: c.messages.length, created_at: c.created_at, updated_at: c.updated_at,
+    id: c.id, agent: c.agent, title: c.title, message_count: c.messages.length, created_at: c.created_at, updated_at: c.updated_at,
   });
-  route("GET", "/agents/assistant/conversations", CLIENT_ONLY, ({ user, query }) => {
-    const mine = state.agentConversations.filter((c) => c.user_id === user.id).sort((a, b) => a.updated_at.localeCompare(b.updated_at));
-    return paged(mine.map(convoSummary), query);
-  });
-  route("GET", "/agents/assistant/conversations/:id", CLIENT_ONLY, ({ user, params }) => {
-    const c = state.agentConversations.find((x) => x.id === params[0] && x.user_id === user.id);
-    if (!c) throw notFound("Conversation");
-    return { status: 200, body: { ...convoSummary(c), messages: c.messages } };
-  });
+  for (const [agentName, base, roles] of [["self_service", "assistant", CLIENT_ONLY], ["chat", "chat", ANY]] as const) {
+    route("GET", `/agents/${base}/conversations`, roles, ({ user, query }) => {
+      const mine = state.agentConversations.filter((c) => c.user_id === user.id && c.agent === agentName).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      return paged(mine.map(convoSummary), query);
+    });
+    route("GET", `/agents/${base}/conversations/:id`, roles, ({ user, params }) => {
+      const c = state.agentConversations.find((x) => x.id === params[0] && x.user_id === user.id && x.agent === agentName);
+      if (!c) throw notFound("Conversation");
+      return { status: 200, body: { ...convoSummary(c), messages: c.messages } };
+    });
+  }
   route("GET", "/agents/updates", CLIENT_ONLY, ({ user, query }) => {
     const mine = state.agentUpdates.filter((u) => u.user_id === user.id);
     const unread = query.get("unread");
@@ -938,6 +960,27 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
       u.read_at = iso();
     }
     return { status: 200, body: u };
+  });
+  // long-term notes (02 section 11, 04 section 10.14): list, forget one, forget all; always the caller's own
+  route("GET", "/agents/memory", ANY, ({ user }) => ({
+    status: 200,
+    body: {
+      enabled: flags.memoryEnabled,
+      items: flags.memoryEnabled
+        ? state.agentMemory.filter((n) => n.user_id === user.id).sort((a, b) => b.created_at.localeCompare(a.created_at)).map(({ user_id: _u, ...n }) => n)
+        : [],
+    },
+  }));
+  route("POST", "/agents/memory/forget-all", ANY, ({ user }) => {
+    const before = state.agentMemory.length;
+    state.agentMemory = state.agentMemory.filter((n) => n.user_id !== user.id);
+    return { status: 200, body: { deleted: before - state.agentMemory.length } };
+  });
+  route("POST", "/agents/memory/:id/forget", ANY, ({ user, params }) => {
+    const i = state.agentMemory.findIndex((n) => n.id === params[0] && n.user_id === user.id);
+    if (i < 0) throw notFound("Note");
+    state.agentMemory.splice(i, 1);
+    return { status: 200, body: { deleted: 1 } };
   });
   const prefsOf = (userId: string): AgentPreferences => state.agentPreferences.get(userId) ?? { email_updates: true, updated_at: null };
   route("GET", "/agents/preferences", CLIENT_ONLY, ({ user }) => ({ status: 200, body: prefsOf(user.id) }));
@@ -1786,7 +1829,7 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
       user = userFromToken(auth?.startsWith("Bearer ") ? auth.slice(7) : null);
       if (!user) return finish(errorResponse(401, "UNAUTHENTICATED", "Missing or invalid access token.", requestId));
       if (!r.roles.includes(user.role)) return finish(errorResponse(403, "FORBIDDEN", "You do not have permission to perform this action.", requestId));
-      // call M: a banned CLIENT is refused on the seven AI routes only (04 section 9); everything else keeps working
+      // call M: a banned CLIENT is refused on the eight AI routes only (04 section 9); everything else keeps working
       if (user.role === "CLIENT" && AI_ROUTE(method, path) && standingStatus(user.id) === "BANNED") {
         return finish(errorResponse(403, "FORBIDDEN", BAN_MESSAGE, requestId));
       }
@@ -1830,6 +1873,12 @@ export function createFakeGateway(options: FakeGatewayOptions = {}) {
     seedIncident: (who: UserKey, input: Parameters<typeof recordIncident>[1]) => recordIncident(USERS[who].id, input),
     /** Test setup for the agents update loop: one update for a user (and its simulated email when they have email on). */
     seedAgentUpdate: (who: UserKey, input: Parameters<typeof recordAgentUpdate>[1]) => recordAgentUpdate(USERS[who].id, input),
+    /** Test setup for assistant memory: one long-term note for a user. */
+    seedAgentMemory: (who: UserKey, kind: "PREFERENCE" | "INTEREST" | "CONTEXT", text: string) => {
+      const note = { id: newId(), user_id: USERS[who].id, kind, text, created_at: iso() };
+      state.agentMemory.push(note);
+      return note;
+    },
     /** Drop-in for global fetch (the SPA's API client). */
     fetch: (input: RequestInfo | URL, init?: RequestInit) => handle(new Request(input as string, init)),
     tokenFor: (key: UserKey) => tokenFor(USERS[key]),
